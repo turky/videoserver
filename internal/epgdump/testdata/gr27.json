@@ -1,0 +1,154 @@
+[
+ {
+  "id": "GR1_1024",
+  "transport_stream_id": 32736,
+  "original_network_id": 32736,
+  "service_id": 1024,
+  "name": "ＮＨＫ総合１・東京",
+  "programs": [
+   {
+    "channel": "GR1_1024",
+    "title": "ニュース・気象情報【字】",
+    "detail": "",
+    "extdetail": [],
+    "start": 1795586400000,
+    "end": 1795586820000,
+    "duration": 420,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ニュース／報道",
+       "en": "news"
+      },
+      "middle": {
+       "ja_JP": "定時・総合",
+       "en": "Regular/General"
+      }
+     },
+     {
+      "large": {
+       "ja_JP": "ニュース／報道",
+       "en": "news"
+      },
+      "middle": {
+       "ja_JP": "天気",
+       "en": "Weather"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "jpn",
+      "extdesc": ""
+     }
+    ],
+    "freeCA": false,
+    "event_id": 19968
+   },
+   {
+    "channel": "GR1_1024",
+    "title": "ニュース（関東甲信越）【字】",
+    "detail": "",
+    "extdetail": [],
+    "start": 1795586820000,
+    "end": 1795587000000,
+    "duration": 180,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ニュース／報道",
+       "en": "news"
+      },
+      "middle": {
+       "ja_JP": "ローカル・地域",
+       "en": "Local"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "jpn",
+      "extdesc": ""
+     }
+    ],
+    "freeCA": false,
+    "event_id": 19969
+   }
+  ]
+ },
+ {
+  "id": "GR1_1025",
+  "transport_stream_id": 32736,
+  "original_network_id": 32736,
+  "service_id": 1025,
+  "name": "ＮＨＫ総合２・東京",
+  "programs": [
+   {
+    "channel": "GR1_1025",
+    "title": "カラーでよみがえる東京「上野周辺〜戦後復興はこうして始まった〜」【字】",
+    "detail": "ＮＨＫは、東京を撮影した白黒フィルムを世界中から収集、現実にできるだけ近い色彩の復元に挑んだ。色を取り戻した東京は、どんな表情を見せるのか。今回は上野の百年。",
+    "extdetail": [
+     {
+      "item_description": "番組内容",
+      "item": "１００年の間に震災と戦争によって２度焼け野原となり、そこから不死鳥のようによみがえった都市・東京。ＮＨＫは、東京を撮影した白黒フィルムを世界中から収集、現実にできるだけ近い色彩の復元に挑んだ。色を取り戻した東京は、どんな表情を見せるのか。今回は上野の第二弾。激動の歩みを、初公開フルカラー映像でたどる。"
+     },
+     {
+      "item_description": "出演者",
+      "item": "【語り】塚原愛"
+     }
+    ],
+    "start": 1795893000000,
+    "end": 1795893180000,
+    "duration": 180,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ドキュメンタリー／教養",
+       "en": "documentary"
+      },
+      "middle": {
+       "ja_JP": "歴史・紀行",
+       "en": "History/travel"
+      }
+     },
+     {
+      "large": {
+       "ja_JP": "ニュース／報道",
+       "en": "news"
+      },
+      "middle": {
+       "ja_JP": "特集・ドキュメント",
+       "en": "Special topic/documentary"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "jpn",
+      "extdesc": ""
+     }
+    ],
+    "freeCA": false,
+    "event_id": 22485
+   }
+  ]
+ }
+]

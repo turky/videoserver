@@ -1,0 +1,123 @@
+// Package config loads the TOML configuration for videoserver.
+package config
+
+import (
+	"fmt"
+	"os"
+	"slices"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Broadcast type of a channel / tuner capability.
+type BroadcastType string
+
+const (
+	GR BroadcastType = "GR" // 地上デジタル
+	BS BroadcastType = "BS"
+	CS BroadcastType = "CS"
+)
+
+func (t BroadcastType) Valid() bool { return t == GR || t == BS || t == CS }
+
+type Config struct {
+	Recpt1  Recpt1Config  `toml:"recpt1"`
+	Epgdump EpgdumpConfig `toml:"epgdump"`
+	Tuners  []Tuner       `toml:"tuners"`
+	Scan    ScanConfig    `toml:"scan"`
+	Paths   PathsConfig   `toml:"paths"`
+}
+
+type Recpt1Config struct {
+	Path string `toml:"path"`
+}
+
+type EpgdumpConfig struct {
+	Path string `toml:"path"`
+}
+
+type Tuner struct {
+	Device string          `toml:"device"`
+	Types  []BroadcastType `toml:"types"`
+}
+
+func (t Tuner) Supports(bt BroadcastType) bool { return slices.Contains(t.Types, bt) }
+
+type ScanConfig struct {
+	GRChannelFrom int      `toml:"gr_channel_from"`
+	GRChannelTo   int      `toml:"gr_channel_to"`
+	GRSeconds     int      `toml:"gr_seconds"`  // 1chあたりの受信秒数
+	BSChannels    []string `toml:"bs_channels"` // 探索するBSトランスポンダ
+	BSSeconds     int      `toml:"bs_seconds"`
+}
+
+type PathsConfig struct {
+	DataDir      string `toml:"data_dir"`      // DB, channels.json など
+	TmpDir       string `toml:"tmp_dir"`       // EPG取得用の一時TS
+	RecordingDir string `toml:"recording_dir"` // 録画ファイルの保存先
+}
+
+func Default() Config {
+	return Config{
+		Recpt1:  Recpt1Config{Path: "recpt1"},
+		Epgdump: EpgdumpConfig{Path: "epgdump"},
+		Scan: ScanConfig{
+			GRChannelFrom: 13, GRChannelTo: 62, GRSeconds: 15,
+			BSChannels: []string{"BS1_0", "BS3_0", "BS5_0", "BS9_0", "BS13_0", "BS15_0", "BS19_0", "BS21_0", "BS23_0"},
+			BSSeconds:  20,
+		},
+		Paths: PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
+	}
+}
+
+// Load reads path on top of the defaults and validates the result.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, err
+	}
+	if err := toml.Unmarshal(b, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c Config) Validate() error {
+	if len(c.Tuners) == 0 {
+		return fmt.Errorf("no [[tuners]] configured")
+	}
+	seen := map[string]bool{}
+	for _, t := range c.Tuners {
+		if t.Device == "" {
+			return fmt.Errorf("tuner without device")
+		}
+		if seen[t.Device] {
+			return fmt.Errorf("duplicate tuner device %s", t.Device)
+		}
+		seen[t.Device] = true
+		if len(t.Types) == 0 {
+			return fmt.Errorf("tuner %s: no types", t.Device)
+		}
+		for _, bt := range t.Types {
+			if !bt.Valid() {
+				return fmt.Errorf("tuner %s: invalid type %q", t.Device, bt)
+			}
+		}
+	}
+	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
+		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")
+	}
+	return nil
+}
+
+// TunersFor returns the tuners that can receive bt, in config order.
+func (c Config) TunersFor(bt BroadcastType) []Tuner {
+	var out []Tuner
+	for _, t := range c.Tuners {
+		if t.Supports(bt) {
+			out = append(out, t)
+		}
+	}
+	return out
+}

@@ -1,0 +1,155 @@
+[
+ {
+  "id": "BS_101",
+  "transport_stream_id": 16625,
+  "original_network_id": 4,
+  "service_id": 101,
+  "name": "ＮＨＫ　ＢＳ",
+  "satelliteinfo": {
+   "TP": "BS15",
+   "SLOT": 0
+  },
+  "programs": [
+   {
+    "channel": "BS_101",
+    "title": "怪魚ハンターが行く！　ニューギニア島の熱帯ジャングル〜パプアニューギニア〜【字】【再】",
+    "detail": "世界の秘境の水中に潜む、奇怪な姿をした巨大魚を狙う怪魚ハンターがパプアニューギニア最大の島、ニューギニア島に向かった。豪雨が作り出した湖など、大自然の驚異に驚嘆",
+    "extdetail": [
+     {
+      "item_description": "番組内容",
+      "item": "太平洋に浮かぶパプアニューギニアの最大の島、ニューギニア島には、独特の大自然がある。自然の恵みを受けて暮らす人々と交流しながら、最強の怪魚とも呼ばれるパプアンバス、水鳥を飲み込むというバラマンディの捕獲に挑戦する。途中、熱帯のジャングルから手に入れた材料で作った高床式住宅や食材など、ニューギニア島の心豊かな暮らしも紹介する。"
+     },
+     {
+      "item_description": "出演者",
+      "item": "【出演】武石憲貴，児島玲子，【語り】小澤康喬"
+     }
+    ],
+    "start": 1795587900000,
+    "end": 1795589640000,
+    "duration": 1740,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ドキュメンタリー／教養",
+       "en": "documentary"
+      },
+      "middle": {
+       "ja_JP": "自然・動物・環境",
+       "en": "Nature/animal/environment"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "jpn",
+      "extdesc": ""
+     }
+    ],
+    "freeCA": false,
+    "event_id": 20897
+   }
+  ]
+ },
+ {
+  "id": "BS_141",
+  "transport_stream_id": 16592,
+  "original_network_id": 4,
+  "service_id": 141,
+  "name": "ＢＳ日テレ",
+  "satelliteinfo": {
+   "TP": "BS13",
+   "SLOT": 0
+  },
+  "programs": [
+   {
+    "channel": "BS_141",
+    "title": "韓国ドラマ　一途なタンポポちゃん「第34話」（字幕）全108話",
+    "detail": "どんな環境でもきれいな花を咲かせ、白い綿毛でどこまでも飛んでいくタンポポのように、あらゆる逆境を乗り越え夢に向かって進んで行くタンポポちゃんの心温まる物語",
+    "extdetail": [],
+    "start": 1795586400000,
+    "end": 1795590000000,
+    "duration": 3600,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ドラマ",
+       "en": "drama"
+      },
+      "middle": {
+       "ja_JP": "海外ドラマ",
+       "en": "Overseas drama"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "kor",
+      "extdesc": ""
+     }
+    ],
+    "freeCA": false,
+    "event_id": 17296
+   }
+  ]
+ },
+ {
+  "id": "BS_700",
+  "transport_stream_id": 16625,
+  "original_network_id": 4,
+  "service_id": 700,
+  "name": "ＮＨＫデータ１",
+  "satelliteinfo": {
+   "TP": "BS15",
+   "SLOT": 0
+  },
+  "programs": [
+   {
+    "channel": "BS_700",
+    "title": "気象情報",
+    "detail": "お住いの地域の詳しい気象情報、全国の天気ほか",
+    "extdetail": [],
+    "start": 1795618800000,
+    "end": 1795705200000,
+    "duration": 86400,
+    "category": [
+     {
+      "large": {
+       "ja_JP": "ニュース／報道",
+       "en": "news"
+      },
+      "middle": {
+       "ja_JP": "天気",
+       "en": "Weather"
+      }
+     }
+    ],
+    "attachinfo": [],
+    "video": {
+     "resolution": "HD",
+     "aspect": "16:9"
+    },
+    "audio": [
+     {
+      "type": "ステレオ",
+      "langcode": "jpn",
+      "extdesc": "ＡＵＤＩＯ"
+     }
+    ],
+    "freeCA": false,
+    "event_id": 62505
+   }
+  ]
+ }
+]
