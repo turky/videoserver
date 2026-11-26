@@ -159,7 +159,7 @@ func TestRunPartialFailure(t *testing.T) {
 	if res.Captures != 1 || len(res.Failed) != 1 || res.Failed[0] != "16" || res.Stats.Inserted != 3 {
 		t.Errorf("result = %s failed=%v", res, res.Failed)
 	}
-	if job, _, _ := d.LastEpgJob(ctx); job.Status != "failed" {
+	if job, _, _ := d.LastEpgJob(ctx); job.Status != "partial" {
 		t.Errorf("job status = %s", job.Status)
 	}
 }

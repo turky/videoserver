@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"videoserver/internal/config"
 	"videoserver/internal/db"
+	"videoserver/internal/disk"
 	"videoserver/internal/model"
 	"videoserver/internal/recorder"
 	"videoserver/internal/tuner"
@@ -68,7 +70,8 @@ func setup(t *testing.T) *env {
 		{Device: "t1", Types: []config.BroadcastType{config.GR}},
 	})
 	now := func() time.Time { return t0.Add(-2 * time.Hour) }
-	rec := &recorder.Service{DB: d, Tuners: tuners, Log: log, Dir: t.TempDir(), Now: now}
+	rec := &recorder.Service{DB: d, Tuners: tuners, Log: log, Dir: t.TempDir(), Now: now, MinFree: 10e9,
+		DiskStat: func(dir string) (disk.Usage, error) { return disk.Usage{Path: dir, Total: 100e9, Free: 40e9}, nil }}
 	s := &Server{DB: d, Rec: rec, Tuners: tuners, Log: log, Now: now}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -328,3 +331,36 @@ func TestMisc(t *testing.T) {
 }
 
 func itoa(i int64) string { return strconv.FormatInt(i, 10) }
+
+func TestChannelOrderAndSystem(t *testing.T) {
+	e := setup(t)
+	var chs []model.Channel
+	e.do(t, "GET", "/api/channels?type=GR", "", &chs)
+	// NHK総合, Eテレ, 日テレ の順にする
+	body := fmt.Sprintf(`{"ids":[%d,%d,%d]}`, chs[2].ID, chs[1].ID, chs[0].ID)
+	if resp := e.do(t, "PUT", "/api/channels/order", body, nil); resp.StatusCode != 204 {
+		t.Fatalf("order status %d", resp.StatusCode)
+	}
+	var names []string
+	for _, c := range e.guide(t, "GR").Channels {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, ",") != "NHK総合,Eテレ,日テレ" {
+		t.Errorf("order = %v", names)
+	}
+	if resp := e.do(t, "PUT", "/api/channels/order", `{"ids":[]}`, nil); resp.StatusCode != 400 {
+		t.Errorf("empty ids status %d", resp.StatusCode)
+	}
+
+	// 60分の地デジ予約 → 約 6.3GB 必要
+	e.do(t, "POST", "/api/reservations", `{"network_id":32736,"service_id":1024,"event_id":1}`, nil)
+	var sys struct {
+		Disk             disk.Usage `json:"disk"`
+		MinFree          uint64     `json:"min_free"`
+		ReservationsNeed uint64     `json:"reservations_need"`
+	}
+	e.do(t, "GET", "/api/system", "", &sys)
+	if sys.Disk.Free != 40e9 || sys.MinFree != 10e9 || sys.ReservationsNeed != 6300e6 {
+		t.Errorf("system = %+v", sys)
+	}
+}

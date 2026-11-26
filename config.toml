@@ -36,6 +36,10 @@ bs_seconds = 20
 # 開始の数秒前から録る。終了側は余分に録ると直後の番組の予約とチューナーを取り合うので 0
 pre_margin_seconds = 5
 post_margin_seconds = 0
+# 録画先の空き容量（GB）。実測で地デジは 1 時間あたり約 6GB、BS は約 8GB
+# 空きが min_free_gb 未満なら録画を始めず、録画中に stop_free_gb 未満になったら止める
+min_free_gb = 10
+stop_free_gb = 2
 
 [server]
 # 認証なし。":8080" は LAN 内の他の端末からも操作できる。このPCだけにするなら "127.0.0.1:8080"

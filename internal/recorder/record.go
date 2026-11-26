@@ -19,6 +19,7 @@ import (
 var (
 	errEndReached = errors.New("end time reached")
 	errCancelled  = errors.New("cancelled by user")
+	errDiskFull   = errors.New("not enough disk space")
 )
 
 type activeRec struct {
@@ -82,6 +83,10 @@ func (s *Service) start(ctx context.Context, r model.Reservation) {
 		status, note := s.record(recCtx, r)
 		// ctx may already be cancelled (shutdown): still store the outcome
 		bg := context.WithoutCancel(ctx)
+		if ctx.Err() != nil && status == model.StatusFailed && r.End.After(s.Now()) {
+			// サーバー停止で中断: 次の起動時に続きを（別ファイルに）録る
+			status, note = model.StatusScheduled, "interrupted by server shutdown; will resume on next start"
+		}
 		if _, err := s.DB.SetReservationStatus(bg, r.ID, status, note, model.StatusRecording); err != nil {
 			s.Log.Error("finish reservation", "id", r.ID, "err", err)
 		}
@@ -90,56 +95,138 @@ func (s *Service) start(ctx context.Context, r model.Reservation) {
 }
 
 // record runs one recording and returns the resulting status.
+//
+// recpt1 writes to stdout into a file opened with O_APPEND, so when it
+// dies before the end time (signal loss, driver error, ...) it is started
+// again and keeps appending to the same file until the end time.
 func (s *Service) record(ctx context.Context, r model.Reservation) (model.ReservationStatus, string) {
 	bg := context.WithoutCancel(ctx)
 	ch, err := s.DB.GetChannelByService(ctx, model.ServiceKey{NetworkID: r.NetworkID, ServiceID: r.ServiceID})
 	if err != nil {
 		return model.StatusFailed, "channel lookup: " + err.Error()
 	}
-
-	lease, err := s.Tuners.Acquire(ctx, r.Type, tuner.PriorityRecord, "録画 "+r.Title)
-	if err != nil {
-		if st, note, ok := stopOutcome(ctx); ok && st != model.StatusDone {
-			return st, note
-		}
-		return model.StatusFailed, "no free tuner: " + err.Error()
+	if err := s.checkFree(s.MinFree); err != nil {
+		return model.StatusFailed, err.Error()
 	}
-	defer lease.Release()
-
 	path, err := s.outputPath(r, ch.Name)
 	if err != nil {
 		return model.StatusFailed, err.Error()
 	}
-	recID, err := s.DB.CreateRecording(ctx, model.Recording{ReservationID: r.ID, Path: path, Device: lease.Device, StartedAt: s.Now()})
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return model.StatusFailed, err.Error()
 	}
-	s.Log.Info("recording started", "id", r.ID, "title", r.Title, "channel", ch.Name, "device", lease.Device, "path", path)
+	defer f.Close()
 
-	// 終了時刻は可変なので recpt1 は無期限で起動し、終了時刻に SIGTERM で止める
-	recErr := s.Recpt1.Record(lease.Context(), recpt1.Options{
-		Device: lease.Device, Channel: ch.Channel, SIDs: []int{ch.ServiceID},
-		B25: true, Strip: true, Output: path,
-	})
+	var (
+		recID    int64
+		restarts int
+		lastErr  error
+		delay    = s.RetryDelay
+	)
+	for {
+		lease, err := s.Tuners.Acquire(ctx, r.Type, tuner.PriorityRecord, "録画 "+r.Title)
+		if err != nil {
+			if ctx.Err() == nil {
+				lastErr = fmt.Errorf("no free tuner: %w", err)
+			}
+			break
+		}
+		if recID == 0 {
+			recID, err = s.DB.CreateRecording(ctx, model.Recording{ReservationID: r.ID, Path: path, Device: lease.Device, StartedAt: s.Now()})
+			if err != nil {
+				lease.Release()
+				return model.StatusFailed, err.Error()
+			}
+			s.Log.Info("recording started", "id", r.ID, "title", r.Title, "channel", ch.Name, "device", lease.Device, "path", path)
+		} else {
+			s.Log.Info("recording restarted", "id", r.ID, "device", lease.Device, "restart", restarts)
+		}
+
+		// 終了時刻は可変なので recpt1 は無期限で起動し、終了時刻に SIGTERM で止める
+		recErr := s.Recpt1.Record(lease.Context(), recpt1.Options{
+			Device: lease.Device, Channel: ch.Channel, SIDs: []int{ch.ServiceID},
+			B25: true, Strip: true, Output: "-", Stdout: f,
+		})
+		lease.Release()
+		if ctx.Err() != nil {
+			break
+		}
+		// 終了時刻前に recpt1 が終わった: 少し待って同じファイルに追記で録り直す
+		if recErr == nil {
+			recErr = errors.New("recpt1 exited before the end time")
+		}
+		lastErr = recErr
+		restarts++
+		s.Log.Warn("recpt1 exited early, restarting", "id", r.ID, "err", recErr, "in", delay)
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		delay = min(delay*2, maxRetryDelay)
+	}
 
 	var size int64
-	if fi, err := os.Stat(path); err == nil {
+	if fi, err := f.Stat(); err == nil {
 		size = fi.Size()
 	}
 	status, note, stopped := stopOutcome(ctx)
-	switch {
-	case !stopped && recErr != nil:
-		status, note = model.StatusFailed, recErr.Error()
-	case !stopped:
-		status, note = model.StatusFailed, "recpt1 exited before the end time"
+	if !stopped {
+		status, note = model.StatusFailed, ""
 	}
-	if status == model.StatusDone && size == 0 {
+	if lastErr != nil {
+		switch {
+		case status == model.StatusDone && size == 0:
+			status, note = model.StatusFailed, lastErr.Error()
+		case restarts > 0:
+			note = joinNote(note, fmt.Sprintf("recpt1 restarted %d times (last error: %v)", restarts, lastErr))
+		default:
+			note = joinNote(note, lastErr.Error())
+		}
+	} else if status == model.StatusDone && size == 0 {
 		status, note = model.StatusFailed, "empty file"
+	}
+	if recID == 0 {
+		// チューナーを得る前に終わった: 空のファイルは残さない
+		if size == 0 {
+			os.Remove(path)
+		}
+		if status == model.StatusDone {
+			status = model.StatusFailed
+		}
+		return status, note
 	}
 	if err := s.DB.FinishRecording(bg, recID, status, size, note); err != nil {
 		s.Log.Error("finish recording", "id", recID, "err", err)
 	}
 	return status, note
+}
+
+const maxRetryDelay = time.Minute
+
+func joinNote(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+// checkFree fails if the recording directory has less than need bytes free.
+func (s *Service) checkFree(need uint64) error {
+	if need == 0 {
+		return nil
+	}
+	u, err := s.diskStat(s.Dir)
+	if err != nil {
+		return fmt.Errorf("disk check: %w", err)
+	}
+	if u.Free < need {
+		return fmt.Errorf("%w: %.1f GB free, need %.1f GB", errDiskFull, float64(u.Free)/1e9, float64(need)/1e9)
+	}
+	return nil
 }
 
 // stopOutcome maps why ctx was cancelled to a final status.
@@ -152,6 +239,8 @@ func stopOutcome(ctx context.Context) (model.ReservationStatus, string, bool) {
 		return model.StatusDone, "", true
 	case errors.Is(cause, errCancelled):
 		return model.StatusCancelled, "cancelled by user", true
+	case errors.Is(cause, errDiskFull):
+		return model.StatusFailed, "stopped: " + cause.Error(), true
 	default:
 		return model.StatusFailed, "interrupted: " + cause.Error(), true
 	}

@@ -20,6 +20,8 @@ func (a *app) newRecorder(d *db.DB, tuners *tuner.Manager) *recorder.Service {
 		Dir:        a.cfg.Paths.RecordingDir,
 		PreMargin:  time.Duration(a.cfg.Record.PreMarginSeconds) * time.Second,
 		PostMargin: time.Duration(a.cfg.Record.PostMarginSeconds) * time.Second,
+		MinFree:    a.cfg.Record.MinFreeBytes(),
+		StopFree:   a.cfg.Record.StopFreeBytes(),
 	}
 }
 

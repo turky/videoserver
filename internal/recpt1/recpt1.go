@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os/exec"
@@ -29,7 +30,10 @@ type Options struct {
 	Strip   bool   // --strip (null packet removal; needs B25)
 	// Duration 0 means record until ctx is cancelled (recpt1 rectime "-").
 	Duration time.Duration
-	Output   string // destination file
+	Output   string // destination file, or "-" to write the TS to Stdout
+	// Stdout receives the TS when Output is "-". An *os.File is handed to
+	// recpt1 directly (no copying), e.g. a file opened with O_APPEND.
+	Stdout io.Writer
 }
 
 type Runner struct {
@@ -50,6 +54,9 @@ func (r Runner) logger() *slog.Logger {
 func Args(o Options) ([]string, error) {
 	if o.Device == "" || o.Channel == "" || o.Output == "" {
 		return nil, fmt.Errorf("recpt1: device, channel and output are required")
+	}
+	if o.Output == "-" && o.Stdout == nil {
+		return nil, fmt.Errorf("recpt1: output \"-\" needs Stdout")
 	}
 	var a []string
 	if o.B25 {
@@ -93,6 +100,9 @@ func (r Runner) Record(ctx context.Context, o Options) error {
 	}
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
+	if o.Output == "-" {
+		cmd.Stdout = o.Stdout
+	}
 
 	log := r.logger().With("device", o.Device, "channel", o.Channel, "output", o.Output)
 	log.Debug("recpt1 start", "args", args)

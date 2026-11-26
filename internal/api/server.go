@@ -39,6 +39,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/channels", s.listChannels)
 	mux.HandleFunc("PATCH /api/channels/{id}", s.patchChannel)
+	mux.HandleFunc("PUT /api/channels/order", s.putChannelOrder)
 	mux.HandleFunc("GET /api/programs", s.listPrograms)
 	mux.HandleFunc("GET /api/programs/{nid}/{sid}/{eid}", s.getProgram)
 	mux.HandleFunc("GET /api/reservations", s.listReservations)
@@ -49,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tuners", s.tuners)
 	mux.HandleFunc("GET /api/epg", s.epgStatus)
 	mux.HandleFunc("POST /api/epg/update", s.epgUpdate)
+	mux.HandleFunc("GET /api/system", s.system)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

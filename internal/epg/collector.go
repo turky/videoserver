@@ -83,7 +83,11 @@ func (c *Collector) Run(ctx context.Context, types ...config.BroadcastType) (Res
 	status := "done"
 	detail := res.String()
 	if runErr != nil {
+		// 一部の局だけ失敗した場合は "partial"（翌日の取得まで待てばよい）
 		status = "failed"
+		if len(res.Failed) > 0 && res.Captures > 0 {
+			status = "partial"
+		}
 		detail += "\n" + runErr.Error()
 	}
 	// ctx may be cancelled; still record the outcome.

@@ -5,14 +5,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"videoserver/internal/config"
 	"videoserver/internal/db"
+	"videoserver/internal/disk"
 	"videoserver/internal/model"
 	"videoserver/internal/recpt1"
 	"videoserver/internal/tuner"
@@ -24,6 +25,7 @@ type fakeRecpt1 struct {
 	started  time.Time
 	stopped  time.Time
 	failWith error // return immediately with this error
+	noData   bool  // write nothing before failing
 }
 
 func (f *fakeRecpt1) Record(ctx context.Context, o recpt1.Options) error {
@@ -31,8 +33,13 @@ func (f *fakeRecpt1) Record(ctx context.Context, o recpt1.Options) error {
 	f.opts = append(f.opts, o)
 	f.started = time.Now()
 	f.mu.Unlock()
-	if err := os.WriteFile(o.Output, []byte("TS"), 0o644); err != nil {
-		return err
+	if o.Output != "-" || o.Stdout == nil {
+		return errors.New("fake: expected output to stdout")
+	}
+	if !f.noData {
+		if _, err := o.Stdout.Write([]byte("TS")); err != nil {
+			return err
+		}
 	}
 	if f.failWith != nil {
 		return f.failWith
@@ -134,11 +141,11 @@ func TestRecordOnTime(t *testing.T) {
 	if !o.B25 || !o.Strip || o.Duration != 0 || len(o.SIDs) != 1 || o.SIDs[0] != 1024 || o.Channel != "27" || !strings.HasPrefix(o.Device, "t") {
 		t.Errorf("recpt1 opts = %+v", o)
 	}
-	if !strings.Contains(o.Output, "_ＮＨＫ総合１・東京_ニュース_気象.ts") {
-		t.Errorf("output = %s", o.Output)
-	}
 	recs, _ := d.ListRecordings(context.Background(), 10)
-	if len(recs) != 1 || recs[0].Status != model.StatusDone || recs[0].Size != 2 || recs[0].Path != o.Output {
+	if len(recs) != 1 || !strings.HasSuffix(recs[0].Path, "_ＮＨＫ総合１・東京_ニュース_気象.ts") {
+		t.Fatalf("recordings = %+v", recs)
+	}
+	if recs[0].Status != model.StatusDone || recs[0].Size != 2 {
 		t.Errorf("recordings = %+v", recs)
 	}
 }
@@ -209,12 +216,68 @@ func TestCancelFromOtherProcess(t *testing.T) {
 	}
 }
 
-func TestRecpt1FailsEarly(t *testing.T) {
-	s, d := newService(t, &fakeRecpt1{failWith: errors.New("signal lost")})
-	r, _, _ := s.Reserve(context.Background(), addProgram(t, d, 32736, 1024, 1, time.Now(), time.Hour, "x"))
+// recpt1 が途中で終わっても、終了時刻まで同じファイルに追記で録り直す
+func TestRecpt1FailsEarlyIsRestarted(t *testing.T) {
+	rec := &fakeRecpt1{failWith: errors.New("signal lost")}
+	s, d := newService(t, rec)
+	s.RetryDelay = 100 * time.Millisecond
+	start := time.Now().Truncate(time.Second)
+	r, _, _ := s.Reserve(context.Background(), addProgram(t, d, 32736, 1024, 1, start, 2*time.Second, "x"))
+	defer runService(t, s)()
+	got := waitStatus(t, d, r.ID, model.StatusDone)
+	if !strings.Contains(got.Note, "restarted") || !strings.Contains(got.Note, "signal lost") {
+		t.Errorf("note = %q", got.Note)
+	}
+	rec.mu.Lock()
+	n := len(rec.opts)
+	rec.mu.Unlock()
+	recs, _ := d.ListRecordings(context.Background(), 10)
+	// 100ms, 200ms, 400ms, 800ms... と間隔を空けて数回
+	if n < 3 || len(recs) != 1 || recs[0].Size != int64(2*n) {
+		t.Errorf("attempts=%d recordings=%+v", n, recs)
+	}
+}
+
+// 一度も録れなかったら失敗
+func TestRecpt1NeverRecords(t *testing.T) {
+	rec := &fakeRecpt1{failWith: recpt1.ErrCannotTune, noData: true}
+	s, d := newService(t, rec)
+	s.RetryDelay = 100 * time.Millisecond
+	start := time.Now().Truncate(time.Second)
+	r, _, _ := s.Reserve(context.Background(), addProgram(t, d, 32736, 1024, 1, start, time.Second, "x"))
 	defer runService(t, s)()
 	got := waitStatus(t, d, r.ID, model.StatusFailed)
-	if !strings.Contains(got.Note, "signal lost") {
+	if !strings.Contains(got.Note, "cannot tune") {
+		t.Errorf("note = %q", got.Note)
+	}
+}
+
+func TestDiskFull(t *testing.T) {
+	s, d := newService(t, &fakeRecpt1{})
+	var free atomic.Uint64
+	free.Store(5e9)
+	s.DiskStat = func(dir string) (disk.Usage, error) {
+		return disk.Usage{Path: dir, Total: 1e12, Free: free.Load()}, nil
+	}
+	s.MinFree, s.StopFree = 10e9, 1e9
+	ctx := context.Background()
+
+	// 空きが足りなければ始めない
+	r1, _, _ := s.Reserve(ctx, addProgram(t, d, 32736, 1024, 1, time.Now(), time.Hour, "a"))
+	stop := runService(t, s)
+	if got := waitStatus(t, d, r1.ID, model.StatusFailed); !strings.Contains(got.Note, "disk space") {
+		t.Errorf("note = %q", got.Note)
+	}
+	stop()
+
+	// 録画中に空きが減ったら止める
+	free.Store(20e9)
+	r2, _, _ := s.Reserve(ctx, addProgram(t, d, 32736, 1032, 2, time.Now(), time.Hour, "b"))
+	defer runService(t, s)()
+	waitStatus(t, d, r2.ID, model.StatusRecording)
+	free.Store(5e8)
+	s.Notify()
+	if got := waitStatus(t, d, r2.ID, model.StatusFailed); !strings.Contains(got.Note, "disk space") {
 		t.Errorf("note = %q", got.Note)
 	}
 }
@@ -264,8 +327,14 @@ func TestRecoverAndMissed(t *testing.T) {
 	d.SetReservationStatus(ctx, stale.ID, model.StatusRecording, "")
 	missed, _ := d.CreateReservation(ctx, model.Reservation{ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 2}, Type: config.GR, Title: "missed", Start: time.Now().Add(-2 * time.Hour), End: time.Now().Add(-time.Hour)})
 	defer runService(t, s)()
-	if r := waitStatus(t, d, stale.ID, model.StatusFailed); !strings.Contains(r.Note, "restarted") {
-		t.Errorf("stale note = %q", r.Note)
+	// 終了前の録画中だった予約は録画を再開する
+	waitStatus(t, d, stale.ID, model.StatusRecording)
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if recs, _ := d.ListRecordings(ctx, 10); len(recs) == 1 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("recordings = %+v", recs)
+		}
 	}
 	if r := waitStatus(t, d, missed.ID, model.StatusFailed); !strings.Contains(r.Note, "missed") {
 		t.Errorf("missed note = %q", r.Note)
@@ -279,9 +348,14 @@ func TestShutdownStopsRecording(t *testing.T) {
 	stop := runService(t, s)
 	waitStatus(t, d, r.ID, model.StatusRecording)
 	stop() // returns only after the recording goroutine finished
+	// 次の起動で続きを録るため、予約に戻る
 	got, _ := d.GetReservation(context.Background(), r.ID)
-	if got.Status != model.StatusFailed || !strings.Contains(got.Note, "interrupted") {
+	if got.Status != model.StatusScheduled || !strings.Contains(got.Note, "shutdown") {
 		t.Errorf("after shutdown = %s %q", got.Status, got.Note)
+	}
+	recs, _ := d.ListRecordings(context.Background(), 10)
+	if len(recs) != 1 || recs[0].Status != model.StatusFailed {
+		t.Errorf("recordings = %+v", recs)
 	}
 }
 

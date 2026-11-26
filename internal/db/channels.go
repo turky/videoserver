@@ -53,6 +53,7 @@ func (d *DB) ListChannels(ctx context.Context, bt config.BroadcastType, onlyEnab
 		q += ` AND enabled = 1`
 	}
 	q += ` ORDER BY CASE type WHEN 'GR' THEN 0 WHEN 'BS' THEN 1 ELSE 2 END,
+		position = 0, position,
 		CASE type WHEN 'GR' THEN CAST(channel AS INTEGER) ELSE 0 END, service_id`
 	rows, err := d.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -68,6 +69,24 @@ func (d *DB) ListChannels(ctx context.Context, bt config.BroadcastType, onlyEnab
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// SetChannelOrder sets the display order: ids[0] comes first. Channels not
+// in ids keep their position.
+func (d *DB) SetChannelOrder(ctx context.Context, ids []int64) error {
+	now := d.now().Unix()
+	return d.tx(ctx, func(tx *sql.Tx) error {
+		for i, id := range ids {
+			res, err := tx.ExecContext(ctx, `UPDATE channels SET position = ?, updated_at = ? WHERE id = ?`, i+1, now, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return sql.ErrNoRows
+			}
+		}
+		return nil
+	})
 }
 
 // SetChannelEnabled toggles whether a channel is shown and collected.

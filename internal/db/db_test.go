@@ -145,3 +145,34 @@ func TestEpgJobs(t *testing.T) {
 		t.Errorf("job = %+v ok=%v err=%v", j, ok, err)
 	}
 }
+
+func TestChannelOrder(t *testing.T) {
+	ctx := context.Background()
+	d := openTest(t)
+	d.UpsertChannels(ctx, []model.Channel{
+		{Type: config.GR, Channel: "21", NetworkID: 1, ServiceID: 1056, Name: "フジ"},
+		{Type: config.GR, Channel: "25", NetworkID: 2, ServiceID: 1040, Name: "日テレ"},
+		{Type: config.GR, Channel: "27", NetworkID: 3, ServiceID: 1024, Name: "NHK"},
+	})
+	names := func() (s []string) {
+		list, _ := d.ListChannels(ctx, config.GR, false)
+		for _, c := range list {
+			s = append(s, c.Name)
+		}
+		return s
+	}
+	if got := names(); got[0] != "フジ" || got[2] != "NHK" {
+		t.Fatalf("default order = %v", got)
+	}
+	list, _ := d.ListChannels(ctx, config.GR, false)
+	// NHK, 日テレ を先頭に。指定しなかったフジは後ろ
+	if err := d.SetChannelOrder(ctx, []int64{list[2].ID, list[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); got[0] != "NHK" || got[1] != "日テレ" || got[2] != "フジ" {
+		t.Errorf("order = %v", got)
+	}
+	if err := d.SetChannelOrder(ctx, []int64{999}); err == nil {
+		t.Error("unknown id: want error")
+	}
+}

@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { api, type BroadcastType } from "./api";
-import { fmtDateTime, usePolling } from "./util";
+import { api, type BroadcastType, type SystemStatus } from "./api";
+import { fmtDateTime, fmtSize, usePolling } from "./util";
 
-const EPG_STATUS: Record<string, string> = { running: "実行中", done: "成功", failed: "失敗あり" };
+const EPG_STATUS: Record<string, string> = { running: "実行中", done: "成功", partial: "一部失敗", failed: "失敗" };
 
 export function Status() {
   const tuners = usePolling(() => api.tuners(), [], 5_000);
   const epg = usePolling(() => api.epg(), [], 5_000);
   const channels = usePolling(() => api.channels(), []);
+  const system = usePolling(() => api.system(), [], 30_000);
   const [msg, setMsg] = useState<string>();
 
   const updateEpg = async () => {
@@ -25,7 +26,19 @@ export function Status() {
     channels.reload();
   };
 
+  // 同じ種別の中で id を1つ上（-1）/下（+1）に動かし、並び全体を保存する
+  const move = async (bt: BroadcastType, id: number, dir: -1 | 1) => {
+    const ids = (channels.data ?? []).filter((c) => c.type === bt).map((c) => c.id);
+    const i = ids.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api.setChannelOrder(ids).catch((e: Error) => setMsg(e.message));
+    channels.reload();
+  };
+
   const e = epg.data;
+  const sys = system.data;
   return (
     <div className="page">
       <h2>チューナー</h2>
@@ -54,6 +67,10 @@ export function Status() {
         </tbody>
       </table>
 
+      <h2>録画先の空き容量</h2>
+      {system.error && <p className="error">{system.error}</p>}
+      {sys && <DiskInfo sys={sys} />}
+
       <h2>番組表の取得</h2>
       {epg.error && <p className="error">{epg.error}</p>}
       {e && (
@@ -81,7 +98,7 @@ export function Status() {
       {msg && <p className="muted">{msg}</p>}
 
       <h2>チャンネル</h2>
-      <p className="muted small">チェックを外した局は番組表に表示されず、番組表の取得からも外れます。</p>
+      <p className="muted small">チェックを外した局は番組表に表示されず、番組表の取得からも外れます。↑↓ で番組表での並び順を変えられます。</p>
       {channels.error && <p className="error">{channels.error}</p>}
       {(["GR", "BS", "CS"] as BroadcastType[]).map((bt) => {
         const list = channels.data?.filter((c) => c.type === bt) ?? [];
@@ -89,15 +106,61 @@ export function Status() {
         return (
           <div key={bt} className="channels">
             <h3>{bt}</h3>
-            {list.map((c) => (
-              <label key={c.id} className="ch">
-                <input type="checkbox" checked={c.enabled} onChange={(ev) => toggle(c.id, ev.target.checked)} />
-                {c.name} <span className="muted small">{c.channel}・{c.service_id}</span>
-              </label>
+            {list.map((c, i) => (
+              <div key={c.id} className="ch">
+                <span className="order">
+                  <button className="tiny" disabled={i === 0} onClick={() => move(bt, c.id, -1)} aria-label="上へ">
+                    ↑
+                  </button>
+                  <button className="tiny" disabled={i === list.length - 1} onClick={() => move(bt, c.id, 1)} aria-label="下へ">
+                    ↓
+                  </button>
+                </span>
+                <label>
+                  <input type="checkbox" checked={c.enabled} onChange={(ev) => toggle(c.id, ev.target.checked)} />
+                  {c.name} <span className="muted small">{c.channel}・{c.service_id}</span>
+                </label>
+              </div>
             ))}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function DiskInfo({ sys }: { sys: SystemStatus }) {
+  const { total, free, path } = sys.disk;
+  const used = total - free;
+  const afterRes = free - sys.reservations_need;
+  const low = free < sys.min_free;
+  const willBeLow = !low && sys.min_free > 0 && afterRes < sys.min_free;
+  return (
+    <div>
+      <div className="meter" title={`${fmtSize(used)} / ${fmtSize(total)}`}>
+        <div className={`meter-fill${low ? " low" : ""}`} style={{ width: `${(used / total) * 100}%` }} />
+        {sys.reservations_need > 0 && (
+          <div
+            className="meter-planned"
+            style={{ left: `${(used / total) * 100}%`, width: `${(Math.min(sys.reservations_need, free) / total) * 100}%` }}
+          />
+        )}
+      </div>
+      <dl className="kv">
+        <dt>空き</dt>
+        <dd>
+          {fmtSize(free)} / {fmtSize(total)} <span className="muted small mono">{path}</span>
+        </dd>
+        <dt>予約分</dt>
+        <dd>{sys.reservations_need > 0 ? `約 ${fmtSize(sys.reservations_need)}（予約中・録画中の残り時間からの見込み）` : "予約なし"}</dd>
+        <dt>しきい値</dt>
+        <dd>
+          {sys.min_free > 0 ? `${fmtSize(sys.min_free)} 未満なら録画を始めない` : "確認しない"}
+          {sys.stop_free > 0 && `、${fmtSize(sys.stop_free)} 未満で録画を止める`}
+        </dd>
+      </dl>
+      {low && <div className="warn">空き容量が足りないため、新しい録画は始まりません。不要な録画を削除してください。</div>}
+      {willBeLow && <div className="warn">予約をすべて録ると空き容量がしきい値を下回り、後の録画が始まらない見込みです。</div>}
     </div>
   );
 }

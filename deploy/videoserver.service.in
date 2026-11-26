@@ -1,0 +1,29 @@
+# videoserver の systemd ユニット（`make service` で @USER@ / @DIR@ を埋めて bin/ に出力）
+#
+#   sudo cp bin/videoserver.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now videoserver
+#   journalctl -u videoserver -f        # ログ
+[Unit]
+Description=videoserver (PT3 recorder and program guide)
+Documentation=file://@DIR@/README.md
+# B-CAS カードリーダー（pcscd）と PT3 ドライバが使えるようになってから起動する
+Wants=network-online.target pcscd.socket
+After=network-online.target pcscd.socket systemd-modules-load.service
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@DIR@/bin/videoserver -config @DIR@/config.toml serve
+# 停止時は録画中の recpt1 に SIGTERM を送ってファイルを閉じてから終わる。
+# 録画が終了前に止まった予約は、次の起動時に続きを録る
+KillSignal=SIGTERM
+TimeoutStopSec=40
+Restart=on-failure
+RestartSec=10s
+# 録画ファイルは他のユーザーからも読めるように
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,7 @@ type EpgJob struct {
 	ID        int64
 	StartedAt time.Time
 	EndedAt   time.Time // zero while running
-	Status    string    // running / done / failed
+	Status    string    // running / done / partial (some captures failed) / failed
 	Detail    string
 }
 

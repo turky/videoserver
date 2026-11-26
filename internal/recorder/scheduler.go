@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"videoserver/internal/db"
@@ -34,19 +35,29 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-// recover fixes state left by a previous process that died mid-recording.
+// recover fixes state left by a previous process that died mid-recording:
+// the old recording is marked failed, and a reservation that has not ended
+// yet goes back to scheduled so that recording resumes into a new file.
 func (s *Service) recover(ctx context.Context) error {
+	if err := s.DB.FailStaleRecordings(ctx); err != nil {
+		return err
+	}
 	stale, err := s.DB.ListReservations(ctx, db.ReservationFilter{Statuses: []model.ReservationStatus{model.StatusRecording}})
 	if err != nil {
 		return err
 	}
+	now := s.Now()
 	for _, r := range stale {
-		s.Log.Warn("recording interrupted by restart", "id", r.ID, "title", r.Title)
-		if _, err := s.DB.SetReservationStatus(ctx, r.ID, model.StatusFailed, "interrupted: server restarted", model.StatusRecording); err != nil {
+		to, note := model.StatusFailed, "interrupted: server restarted"
+		if r.End.After(now) {
+			to, note = model.StatusScheduled, "resumed after server restart"
+		}
+		s.Log.Warn("recording interrupted by restart", "id", r.ID, "title", r.Title, "now", to)
+		if _, err := s.DB.SetReservationStatus(ctx, r.ID, to, note, model.StatusRecording); err != nil {
 			return err
 		}
 	}
-	return s.DB.FailStaleRecordings(ctx)
+	return nil
 }
 
 // tick starts due reservations, applies changes made by other processes
@@ -80,6 +91,16 @@ func (s *Service) tick(ctx context.Context) (time.Time, error) {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
+	// 録画中に空き容量が尽きそうなら止める（DB も同じディスクにあると壊れかねない）
+	if len(ids) > 0 {
+		if err := s.checkFree(s.StopFree); errors.Is(err, errDiskFull) {
+			s.Log.Error("disk almost full, stopping recordings", "err", err)
+			for _, id := range ids {
+				s.stopActive(id, err)
+			}
+			ids = nil
+		}
+	}
 	for _, id := range ids {
 		r, err := s.DB.GetReservation(ctx, id)
 		if err != nil {

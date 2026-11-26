@@ -55,6 +55,24 @@ func (s *Server) patchChannel(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) putChannelOrder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids is required")
+		return
+	}
+	if err := s.DB.SetChannelOrder(r.Context(), body.IDs); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- programs ---
 
 // reservationRef marks a program in the guide as reserved.
@@ -442,4 +460,43 @@ func nonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// --- system ---
+
+// 録画1秒あたりのおおよそのバイト数（実測: 地デジ 1.7MB/s、BS 2.2MB/s）
+var bytesPerSecond = map[config.BroadcastType]float64{config.GR: 1.75e6, config.BS: 2.3e6, config.CS: 2.3e6}
+
+// system reports disk space of the recording directory and how much the
+// remaining parts of active reservations will roughly need.
+func (s *Server) system(w http.ResponseWriter, r *http.Request) {
+	u, err := s.Rec.Disk()
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	rs, err := s.DB.ListReservations(r.Context(), db.ReservationFilter{
+		Statuses: []model.ReservationStatus{model.StatusScheduled, model.StatusRecording},
+	})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	now := s.now()
+	var need float64
+	for _, res := range rs {
+		from := res.Start
+		if from.Before(now) {
+			from = now
+		}
+		if d := res.End.Sub(from); d > 0 {
+			need += d.Seconds() * bytesPerSecond[res.Type]
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"disk":              u,
+		"min_free":          s.Rec.MinFree,
+		"stop_free":         s.Rec.StopFree,
+		"reservations_need": uint64(need),
+	})
 }

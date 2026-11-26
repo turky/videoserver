@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { api } from "./api";
 import { Guide } from "./Guide";
 import { Recordings } from "./Recordings";
 import { Reservations } from "./Reservations";
 import { Status } from "./Status";
+import { fmtSize, usePolling } from "./util";
 
 const PAGES = [
   { id: "guide", label: "番組表", el: <Guide /> },
@@ -21,6 +23,8 @@ export function App() {
     return () => removeEventListener("hashchange", f);
   }, []);
   const p = PAGES.find((x) => x.id === page) ?? PAGES[0];
+  const sys = usePolling(() => api.system(), [], 60_000).data;
+  const diskLow = sys && sys.min_free > 0 && sys.disk.free < sys.min_free;
   return (
     <div className="app">
       <header>
@@ -32,6 +36,11 @@ export function App() {
             </a>
           ))}
         </nav>
+        {diskLow && (
+          <a className="disk-alert" href="#/status">
+            ⚠ 録画先の空きが {fmtSize(sys.disk.free)} しかありません
+          </a>
+        )}
       </header>
       <main>{p.el}</main>
     </div>

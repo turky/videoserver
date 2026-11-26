@@ -102,6 +102,13 @@ export interface EpgStatus {
   next_run?: string;
 }
 
+export interface SystemStatus {
+  disk: { path: string; total: number; free: number };
+  min_free: number;
+  stop_free: number;
+  reservations_need: number;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -150,6 +157,8 @@ export const api = {
   recordingFileURL: (id: number) => `/api/recordings/${id}/file`,
   channels: () => request<Channel[]>("GET", "/api/channels?all=1"),
   setChannelEnabled: (id: number, enabled: boolean) => request<void>("PATCH", `/api/channels/${id}`, { enabled }),
+  setChannelOrder: (ids: number[]) => request<void>("PUT", "/api/channels/order", { ids }),
+  system: () => request<SystemStatus>("GET", "/api/system"),
   tuners: () => request<TunerStatus[]>("GET", "/api/tuners"),
   epg: () => request<EpgStatus>("GET", "/api/epg"),
   epgUpdate: () => request<{ status: string }>("POST", "/api/epg/update"),

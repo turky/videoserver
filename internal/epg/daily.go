@@ -78,7 +78,7 @@ func (d *Daily) Run(ctx context.Context) error {
 	catchUp := false
 	if job, ok, err := d.DB.LastEpgJob(ctx); err != nil {
 		return err
-	} else if !ok || job.Status != "done" || time.Since(job.StartedAt) > 24*time.Hour {
+	} else if !ok || (job.Status != "done" && job.Status != "partial") || time.Since(job.StartedAt) > 24*time.Hour {
 		catchUp = true
 	}
 	delay := d.StartupDelay

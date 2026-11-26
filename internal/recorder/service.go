@@ -13,6 +13,7 @@ import (
 
 	"videoserver/internal/config"
 	"videoserver/internal/db"
+	"videoserver/internal/disk"
 	"videoserver/internal/model"
 	"videoserver/internal/recpt1"
 	"videoserver/internal/tuner"
@@ -46,6 +47,14 @@ type Service struct {
 	PostMargin time.Duration // 終了後に何秒余分に録るか
 	Poll       time.Duration // 他プロセス（CLI）による変更を拾う間隔
 	Now        func() time.Time
+	// MinFree: この空き容量（バイト）を下回っていたら録画を始めない。0 = 確認しない
+	MinFree uint64
+	// StopFree: 録画中にこの空き容量を下回ったら録画を止める。0 = 確認しない
+	StopFree uint64
+	// RetryDelay: recpt1 が途中で終わったときに録り直すまでの待ち時間（倍々で最大1分）
+	RetryDelay time.Duration
+	// DiskStat は空き容量の取得（テスト用に差し替え可能）。nil = disk.Stat
+	DiskStat func(dir string) (disk.Usage, error)
 
 	mu     sync.Mutex
 	active map[int64]*activeRec
@@ -66,7 +75,20 @@ func (s *Service) init() {
 	if s.Poll == 0 {
 		s.Poll = 30 * time.Second
 	}
+	if s.RetryDelay == 0 {
+		s.RetryDelay = 5 * time.Second
+	}
 }
+
+func (s *Service) diskStat(dir string) (disk.Usage, error) {
+	if s.DiskStat != nil {
+		return s.DiskStat(dir)
+	}
+	return disk.Stat(dir)
+}
+
+// Disk reports the free space of the recording directory.
+func (s *Service) Disk() (disk.Usage, error) { return s.diskStat(s.Dir) }
 
 // Notify wakes the scheduler loop to re-read reservations.
 func (s *Service) Notify() {
