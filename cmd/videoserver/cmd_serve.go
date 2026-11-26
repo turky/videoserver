@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"videoserver/internal/api"
+	"videoserver/internal/epg"
+	"videoserver/internal/tuner"
+)
+
+// runServe runs the recorder, the daily EPG job and the HTTP API until
+// SIGINT/SIGTERM. All of them share one tuner manager, so recordings
+// preempt EPG captures.
+func (a *app) runServe(ctx context.Context, args []string) error {
+	d, err := a.openDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+
+	tuners := tuner.NewManager(a.cfg.Tuners)
+	rec := a.newRecorder(d, tuners)
+	daily := &epg.Daily{
+		Collector: &epg.Collector{
+			Cfg: a.cfg, DB: d, Tuners: tuners, Recpt1: a.recpt1(), Epgdump: a.epgdump(), Log: a.log,
+		},
+		DB: d, DailyAt: a.cfg.EPG.DailyAt, Log: a.log,
+		OnDone: func(ctx context.Context, _ epg.Result, _ error) {
+			// 番組の時間変更を予約と録画中の終了時刻に反映する
+			changed, err := d.SyncReservationTimes(ctx)
+			if err != nil {
+				a.log.Error("sync reservation times", "err", err)
+				return
+			}
+			rec.ApplyTimeChanges(changed)
+		},
+	}
+	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Log: a.log}
+
+	ln, err := net.Listen("tcp", a.cfg.Server.Listen)
+	if err != nil {
+		return err
+	}
+	httpServer := &http.Server{
+		Handler:           apiServer.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	a.log.Info("serve started", "listen", ln.Addr().String(), "url", a.cfg.Server.LocalURL(),
+		"recording_dir", a.cfg.Paths.RecordingDir, "epg_daily_at", a.cfg.EPG.DailyAt)
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	fail := func(err error) {
+		if err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}
+	}
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	wg.Go(func() { fail(rec.Run(runCtx)); stop() })
+	wg.Go(func() { fail(daily.Run(runCtx)); stop() })
+	wg.Go(func() {
+		if err := httpServer.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			fail(err)
+			stop()
+		}
+	})
+	<-runCtx.Done()
+	a.log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	fail(httpServer.Shutdown(shutdownCtx))
+	wg.Wait()
+	return errors.Join(errs...)
+}

@@ -3,6 +3,7 @@ package epg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -167,5 +168,34 @@ func TestRunNothingToCollect(t *testing.T) {
 	c, _ := newCollector(t, &fakeRecorder{})
 	if _, err := c.Run(context.Background(), config.GR); err == nil {
 		t.Error("expected error without channels")
+	}
+}
+
+// preemptingRecorder fails the first capture of a channel as if a recording took the tuner.
+type preemptingRecorder struct {
+	fakeRecorder
+	preempted map[string]bool
+}
+
+func (p *preemptingRecorder) Record(ctx context.Context, o recpt1.Options) error {
+	p.mu.Lock()
+	first := !p.preempted[o.Channel]
+	p.preempted[o.Channel] = true
+	p.mu.Unlock()
+	if first {
+		return fmt.Errorf("recpt1 stopped: %w", tuner.ErrPreempted)
+	}
+	return p.fakeRecorder.Record(ctx, o)
+}
+
+func TestRetryAfterPreemption(t *testing.T) {
+	ctx := context.Background()
+	rec := &preemptingRecorder{preempted: map[string]bool{}}
+	c, d := newCollector(t, &rec.fakeRecorder)
+	c.Recpt1 = rec
+	d.UpsertChannels(ctx, []model.Channel{{Type: config.GR, Channel: "27", NetworkID: 32736, ServiceID: 1024, Name: "NHK"}})
+	res, err := c.Run(ctx, config.GR)
+	if err != nil || res.Captures != 1 || len(res.Failed) != 0 || res.Stats.Inserted != 3 {
+		t.Errorf("result = %s err = %v", res, err)
 	}
 }

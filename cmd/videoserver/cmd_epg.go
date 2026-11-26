@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"time"
 
 	"videoserver/internal/config"
@@ -16,10 +18,25 @@ import (
 func (a *app) runEPG(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("epg", flag.ExitOnError)
 	typ := fs.String("type", "all", "all | GR | BS")
+	local := fs.Bool("local", false, "serve が動いていても、このプロセスで取得する")
 	fs.Parse(args)
 	types, err := parseType(*typ)
 	if err != nil {
 		return err
+	}
+
+	// serve が動いていればそちらに依頼する（チューナーの管理を一本化するため）
+	if !*local {
+		if *typ != "all" {
+			a.log.Warn("-type is ignored when delegating to the running server")
+		}
+		switch err := a.triggerRemoteEPG(ctx); {
+		case err == nil:
+			a.log.Info("epg update started on the running server", "url", a.cfg.Server.LocalURL())
+			return nil
+		case !errors.Is(err, errServerNotRunning):
+			return err
+		}
 	}
 
 	d, err := a.openDB(ctx)
@@ -68,6 +85,27 @@ func (a *app) runEPG(ctx context.Context, args []string) error {
 			end.Format("01/02 15:04"), end.Sub(now).Hours()/24)
 	}
 	return nil
+}
+
+var errServerNotRunning = errors.New("server not running")
+
+func (a *app) triggerRemoteEPG(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.Server.LocalURL()+"/api/epg/update", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return errServerNotRunning
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusAccepted:
+		return nil
+	case http.StatusConflict:
+		return errors.New("epg update is already running on the server")
+	default:
+		return fmt.Errorf("server answered %s", resp.Status)
+	}
 }
 
 func (a *app) runPrograms(ctx context.Context, args []string) error {

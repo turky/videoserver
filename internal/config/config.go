@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ type Config struct {
 	Scan    ScanConfig    `toml:"scan"`
 	EPG     EPGConfig     `toml:"epg"`
 	Record  RecordConfig  `toml:"record"`
+	Server  ServerConfig  `toml:"server"`
 	Paths   PathsConfig   `toml:"paths"`
 }
 
@@ -68,6 +70,22 @@ type RecordConfig struct {
 	PostMarginSeconds int `toml:"post_margin_seconds"` // 番組終了後に何秒余分に録るか
 }
 
+type ServerConfig struct {
+	Listen string `toml:"listen"` // ":8080" = 全インタフェース、"127.0.0.1:8080" = このPCのみ
+}
+
+// LocalURL is the base URL to reach the server from this machine.
+func (s ServerConfig) LocalURL() string {
+	host, port, err := net.SplitHostPort(s.Listen)
+	if err != nil {
+		return "http://127.0.0.1:8080"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
 type PathsConfig struct {
 	DataDir      string `toml:"data_dir"`      // videoserver.db など
 	TmpDir       string `toml:"tmp_dir"`       // EPG取得用の一時TS
@@ -89,6 +107,7 @@ func Default() Config {
 			RetentionHours: 24,
 		},
 		Record: RecordConfig{PreMarginSeconds: 5, PostMarginSeconds: 0},
+		Server: ServerConfig{Listen: ":8080"},
 		Paths:  PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
 	}
 }
@@ -136,6 +155,9 @@ func (c Config) Validate() error {
 	}
 	if c.Record.PreMarginSeconds < 0 || c.Record.PostMarginSeconds < 0 {
 		return fmt.Errorf("record: margins must be >= 0")
+	}
+	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
+		return fmt.Errorf("server: listen %q: %w", c.Server.Listen, err)
 	}
 	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
 		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")

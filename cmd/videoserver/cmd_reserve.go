@@ -161,16 +161,3 @@ func (a *app) runRecordings(ctx context.Context, args []string) error {
 	}
 	return nil
 }
-
-// runServe runs the recording scheduler until SIGINT/SIGTERM.
-// (手順4で HTTP サーバーと毎日の EPG 取得をここに足す)
-func (a *app) runServe(ctx context.Context, args []string) error {
-	d, err := a.openDB(ctx)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	svc := a.newRecorder(d, tuner.NewManager(a.cfg.Tuners))
-	a.log.Info("serve started", "recording_dir", a.cfg.Paths.RecordingDir)
-	return svc.Run(ctx)
-}

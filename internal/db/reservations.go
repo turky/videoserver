@@ -215,3 +215,20 @@ func (d *DB) FailStaleRecordings(ctx context.Context) error {
 		WHERE status = 'recording'`, d.now().Unix())
 	return err
 }
+
+// GetRecording returns one recording or sql.ErrNoRows.
+func (d *DB) GetRecording(ctx context.Context, id int64) (model.Recording, error) {
+	var (
+		r       model.Recording
+		started int64
+		ended   sql.NullInt64
+	)
+	err := d.QueryRowContext(ctx, `SELECT id, reservation_id, path, device, started_at, ended_at, size, status, error
+		FROM recordings WHERE id = ?`, id).
+		Scan(&r.ID, &r.ReservationID, &r.Path, &r.Device, &started, &ended, &r.Size, &r.Status, &r.Error)
+	r.StartedAt = time.Unix(started, 0)
+	if ended.Valid {
+		r.EndedAt = time.Unix(ended.Int64, 0)
+	}
+	return r, err
+}

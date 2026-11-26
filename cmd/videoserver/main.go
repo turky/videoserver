@@ -23,13 +23,13 @@ commands:
   channels                                    登録済みチャンネルの一覧
   channels import <file>                      scan -o で書き出したJSONを取り込む
   channels enable|disable <id>...             番組表・EPG取得の対象にする/外す
-  epg [-type all|GR|BS]                       番組表を取得してDBに保存する
+  epg [-type all|GR|BS] [-local]              番組表を取得する（serve 動作中はそちらに依頼）
   programs [-at "2006-01-02 15:04"] [-type GR] 指定時刻に放送中の番組
   reserve [list [-all]]                       予約の一覧
   reserve add -sid N (-eid N | -at "...")     番組を予約する
   reserve cancel <id>...                      予約の取り消し・録画中なら停止
   recordings                                  録画の一覧
-  serve                                       予約録画を実行する常駐プロセス
+  serve                                       常駐: 予約録画・毎日の番組表取得・Web API
 `
 
 // app bundles what the subcommands need.

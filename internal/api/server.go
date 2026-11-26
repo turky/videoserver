@@ -1,0 +1,143 @@
+// Package api is the JSON HTTP API used by the web UI.
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"videoserver/internal/db"
+	"videoserver/internal/epg"
+	"videoserver/internal/recorder"
+	"videoserver/internal/tuner"
+)
+
+type Server struct {
+	DB     *db.DB
+	Rec    *recorder.Service
+	Tuners *tuner.Manager
+	EPG    *epg.Daily
+	Log    *slog.Logger
+	// Static serves the web UI at "/" (nil: a short notice).
+	Static http.Handler
+	Now    func() time.Time
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/channels", s.listChannels)
+	mux.HandleFunc("PATCH /api/channels/{id}", s.patchChannel)
+	mux.HandleFunc("GET /api/programs", s.listPrograms)
+	mux.HandleFunc("GET /api/programs/{nid}/{sid}/{eid}", s.getProgram)
+	mux.HandleFunc("GET /api/reservations", s.listReservations)
+	mux.HandleFunc("POST /api/reservations", s.createReservation)
+	mux.HandleFunc("DELETE /api/reservations/{id}", s.cancelReservation)
+	mux.HandleFunc("GET /api/recordings", s.listRecordings)
+	mux.HandleFunc("GET /api/recordings/{id}/file", s.recordingFile)
+	mux.HandleFunc("GET /api/tuners", s.tuners)
+	mux.HandleFunc("GET /api/epg", s.epgStatus)
+	mux.HandleFunc("POST /api/epg/update", s.epgUpdate)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+	if s.Static != nil {
+		mux.Handle("/", s.Static)
+	} else {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Write([]byte("videoserver API is running. Web UI is not built yet.\n"))
+		})
+	}
+	return s.logRequests(mux)
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		level := slog.LevelDebug
+		if r.Method != http.MethodGet || sw.status >= 500 {
+			level = slog.LevelInfo
+		}
+		s.Log.Log(r.Context(), level, "http", "method", r.Method, "path", r.URL.Path,
+			"status", sw.status, "elapsed", time.Since(start).Round(time.Millisecond))
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// internalError logs err and answers 500 (or nothing if the client left).
+func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	s.Log.Error("http handler", "path", r.URL.Path, "err", err)
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func pathInt(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	v, err := strconv.ParseInt(r.PathValue(name), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid "+name)
+		return 0, false
+	}
+	return v, true
+}
+
+// parseTime accepts RFC 3339 or unix seconds.
+func parseTime(s string) (time.Time, error) {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.Unix(n, 0), nil
+	}
+	return time.Parse(time.RFC3339, s)
+}

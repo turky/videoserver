@@ -110,7 +110,7 @@ func (c *Collector) run(ctx context.Context, seenAt time.Time, types []config.Br
 	)
 	for _, cp := range caps {
 		wg.Go(func() {
-			st, added, err := c.collectOne(ctx, cp, seenAt)
+			st, added, err := c.collectWithRetry(ctx, cp, seenAt)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -169,6 +169,20 @@ func (c *Collector) plan(ctx context.Context, types []config.BroadcastType) ([]c
 		return nil, errors.New("epg: nothing to collect (run `videoserver scan` first)")
 	}
 	return caps, nil
+}
+
+// maxPreemptRetries is how often a capture taken over by a recording is
+// retried (it waits for the next free tuner).
+const maxPreemptRetries = 3
+
+func (c *Collector) collectWithRetry(ctx context.Context, cp capture, seenAt time.Time) (db.UpsertStats, []model.Channel, error) {
+	for i := 0; ; i++ {
+		st, added, err := c.collectOne(ctx, cp, seenAt)
+		if !errors.Is(err, tuner.ErrPreempted) || i >= maxPreemptRetries || ctx.Err() != nil {
+			return st, added, err
+		}
+		c.Log.Info("epg capture preempted by a recording, will retry", "channel", cp.channel, "attempt", i+1)
+	}
 }
 
 func (c *Collector) collectOne(ctx context.Context, cp capture, seenAt time.Time) (db.UpsertStats, []model.Channel, error) {

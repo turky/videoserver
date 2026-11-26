@@ -37,6 +37,10 @@ bs_seconds = 20
 pre_margin_seconds = 5
 post_margin_seconds = 0
 
+[server]
+# 認証なし。":8080" は LAN 内の他の端末からも操作できる。このPCだけにするなら "127.0.0.1:8080"
+listen = ":8080"
+
 [paths]
 data_dir = "data"
 tmp_dir = "data/tmp"

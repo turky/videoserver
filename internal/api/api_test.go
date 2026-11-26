@@ -1,0 +1,330 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"videoserver/internal/config"
+	"videoserver/internal/db"
+	"videoserver/internal/model"
+	"videoserver/internal/recorder"
+	"videoserver/internal/tuner"
+)
+
+var t0 = time.Date(2026, 11, 26, 21, 0, 0, 0, time.Local)
+
+type env struct {
+	srv *httptest.Server
+	db  *db.DB
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	ctx := context.Background()
+	d, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	d.UpsertChannels(ctx, []model.Channel{
+		{Type: config.GR, Channel: "27", NetworkID: 32736, ServiceID: 1024, Name: "NHK総合"},
+		{Type: config.GR, Channel: "26", NetworkID: 32736, ServiceID: 1032, Name: "Eテレ"},
+		{Type: config.GR, Channel: "25", NetworkID: 32737, ServiceID: 1040, Name: "日テレ"},
+		{Type: config.BS, Channel: "BS15_0", NetworkID: 4, ServiceID: 101, Name: "NHK BS"},
+	})
+	var ps []model.Program
+	add := func(nid, sid, eid int, start time.Time, min int, title string) {
+		ps = append(ps, model.Program{
+			ProgramKey: model.ProgramKey{NetworkID: nid, ServiceID: sid, EventID: eid},
+			Start:      start, End: start.Add(time.Duration(min) * time.Minute), Title: title, Genre: "ニュース／報道",
+			Detail: "detail " + title, Extended: []model.ExtItem{{Description: "出演者", Item: "誰か"}},
+		})
+	}
+	add(32736, 1024, 1, t0, 60, "ニュース")
+	add(32736, 1024, 2, t0.Add(time.Hour), 60, "ドラマ")
+	add(32736, 1032, 3, t0, 60, "Eテレ番組")
+	add(32737, 1040, 4, t0.Add(30*time.Minute), 30, "日テレ番組")
+	add(4, 101, 5, t0, 120, "BS番組")
+	add(32736, 1024, 9, t0.Add(-48*time.Hour), 60, "過去")
+	if _, err := d.UpsertPrograms(ctx, ps, t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tuners := tuner.NewManager([]config.Tuner{
+		{Device: "s0", Types: []config.BroadcastType{config.BS}},
+		{Device: "t0", Types: []config.BroadcastType{config.GR}},
+		{Device: "t1", Types: []config.BroadcastType{config.GR}},
+	})
+	now := func() time.Time { return t0.Add(-2 * time.Hour) }
+	rec := &recorder.Service{DB: d, Tuners: tuners, Log: log, Dir: t.TempDir(), Now: now}
+	s := &Server{DB: d, Rec: rec, Tuners: tuners, Log: log, Now: now}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	return &env{srv: srv, db: d}
+}
+
+func (e *env) do(t *testing.T, method, path, body string, out any) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("%s %s: decode: %v", method, path, err)
+		}
+	}
+	return resp
+}
+
+type guide struct {
+	Channels []struct {
+		Name     string `json:"name"`
+		Programs []struct {
+			EventID     int    `json:"event_id"`
+			Title       string `json:"title"`
+			Reservation *struct {
+				ID       int64  `json:"id"`
+				Status   string `json:"status"`
+				Conflict bool   `json:"conflict"`
+			} `json:"reservation"`
+		} `json:"programs"`
+	} `json:"channels"`
+}
+
+func (e *env) guide(t *testing.T, typ string) guide {
+	t.Helper()
+	var g guide
+	from := url.QueryEscape(t0.Add(-time.Hour).Format(time.RFC3339))
+	if resp := e.do(t, "GET", "/api/programs?type="+typ+"&from="+from, "", &g); resp.StatusCode != 200 {
+		t.Fatalf("guide status %d", resp.StatusCode)
+	}
+	return g
+}
+
+func TestGuideAndReserve(t *testing.T) {
+	e := setup(t)
+	g := e.guide(t, "GR")
+	// order: GR by physical channel → 25 日テレ, 26 Eテレ, 27 NHK
+	names := []string{}
+	for _, c := range g.Channels {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, ",") != "日テレ,Eテレ,NHK総合" {
+		t.Errorf("channels = %v", names)
+	}
+	nhk := g.Channels[2]
+	if len(nhk.Programs) != 2 || nhk.Programs[0].Title != "ニュース" || nhk.Programs[0].Reservation != nil {
+		t.Errorf("NHK programs = %+v", nhk.Programs)
+	}
+
+	var created struct {
+		ID          int64             `json:"id"`
+		Status      string            `json:"status"`
+		Title       string            `json:"title"`
+		ChannelName string            `json:"channel_name"`
+		Conflicts   []json.RawMessage `json:"conflicts"`
+	}
+	resp := e.do(t, "POST", "/api/reservations", `{"network_id":32736,"service_id":1024,"event_id":1}`, &created)
+	if resp.StatusCode != 201 || created.Status != "scheduled" || created.Title != "ニュース" || created.ChannelName != "NHK総合" || len(created.Conflicts) != 0 {
+		t.Fatalf("create = %d %+v", resp.StatusCode, created)
+	}
+	g = e.guide(t, "GR")
+	if r := g.Channels[2].Programs[0].Reservation; r == nil || r.ID != created.ID || r.Conflict {
+		t.Errorf("guide reservation = %+v", r)
+	}
+
+	// errors
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{"network_id":32736,"service_id":1024,"event_id":1}`, 409},
+		{`{"network_id":32736,"service_id":1024,"event_id":999}`, 404},
+		{`{"network_id":32736,"service_id":1024,"event_id":9}`, 422},
+		{`{"network_id":"x"}`, 400},
+		{`{"nid":1}`, 400},
+	} {
+		var errBody map[string]string
+		if resp := e.do(t, "POST", "/api/reservations", tc.body, &errBody); resp.StatusCode != tc.code || errBody["error"] == "" {
+			t.Errorf("POST %s = %d %v, want %d", tc.body, resp.StatusCode, errBody, tc.code)
+		}
+	}
+}
+
+func TestConflictReported(t *testing.T) {
+	e := setup(t)
+	e.do(t, "POST", "/api/reservations", `{"network_id":32736,"service_id":1024,"event_id":1}`, nil)
+	e.do(t, "POST", "/api/reservations", `{"network_id":32736,"service_id":1032,"event_id":3}`, nil)
+	var third struct {
+		Conflicts []struct {
+			Title string `json:"title"`
+		} `json:"conflicts"`
+	}
+	e.do(t, "POST", "/api/reservations", `{"network_id":32737,"service_id":1040,"event_id":4}`, &third)
+	if len(third.Conflicts) != 2 {
+		t.Errorf("conflicts = %+v", third.Conflicts)
+	}
+	// BS is unaffected
+	var bs struct {
+		Conflicts []json.RawMessage `json:"conflicts"`
+	}
+	e.do(t, "POST", "/api/reservations", `{"network_id":4,"service_id":101,"event_id":5}`, &bs)
+	if len(bs.Conflicts) != 0 {
+		t.Errorf("bs conflicts = %d", len(bs.Conflicts))
+	}
+	conflicted := 0
+	for _, c := range e.guide(t, "GR").Channels {
+		for _, p := range c.Programs {
+			if p.Reservation != nil && p.Reservation.Conflict {
+				conflicted++
+			}
+		}
+	}
+	if conflicted != 3 {
+		t.Errorf("conflicted in guide = %d, want 3", conflicted)
+	}
+}
+
+func TestCancelAndList(t *testing.T) {
+	e := setup(t)
+	var r struct{ ID int64 }
+	e.do(t, "POST", "/api/reservations", `{"network_id":32736,"service_id":1024,"event_id":2}`, &r)
+
+	var list []struct {
+		ID     int64  `json:"id"`
+		Status string `json:"status"`
+	}
+	e.do(t, "GET", "/api/reservations", "", &list)
+	if len(list) != 1 || list[0].ID != r.ID {
+		t.Fatalf("list = %+v", list)
+	}
+	if resp := e.do(t, "DELETE", "/api/reservations/"+itoa(r.ID), "", nil); resp.StatusCode != 204 {
+		t.Errorf("delete = %d", resp.StatusCode)
+	}
+	if resp := e.do(t, "DELETE", "/api/reservations/"+itoa(r.ID), "", nil); resp.StatusCode != 409 {
+		t.Errorf("second delete = %d", resp.StatusCode)
+	}
+	if resp := e.do(t, "DELETE", "/api/reservations/12345", "", nil); resp.StatusCode != 404 {
+		t.Errorf("unknown delete = %d", resp.StatusCode)
+	}
+	e.do(t, "GET", "/api/reservations", "", &list)
+	if len(list) != 0 {
+		t.Errorf("active after cancel = %+v", list)
+	}
+	e.do(t, "GET", "/api/reservations?status=all", "", &list)
+	if len(list) != 1 || list[0].Status != "cancelled" {
+		t.Errorf("all = %+v", list)
+	}
+}
+
+func TestProgramDetailAndChannelToggle(t *testing.T) {
+	e := setup(t)
+	var p struct {
+		Title    string          `json:"title"`
+		Detail   string          `json:"detail"`
+		Extended []model.ExtItem `json:"extended"`
+		Channel  struct {
+			Name string `json:"name"`
+		} `json:"channel"`
+	}
+	if resp := e.do(t, "GET", "/api/programs/4/101/5", "", &p); resp.StatusCode != 200 || p.Title != "BS番組" || p.Channel.Name != "NHK BS" || len(p.Extended) != 1 {
+		t.Errorf("detail = %d %+v", resp.StatusCode, p)
+	}
+	if resp := e.do(t, "GET", "/api/programs/4/101/77", "", nil); resp.StatusCode != 404 {
+		t.Errorf("missing detail = %d", resp.StatusCode)
+	}
+
+	var chs []model.Channel
+	e.do(t, "GET", "/api/channels?type=BS", "", &chs)
+	if len(chs) != 1 {
+		t.Fatalf("channels = %+v", chs)
+	}
+	if resp := e.do(t, "PATCH", "/api/channels/"+itoa(chs[0].ID), `{"enabled":false}`, nil); resp.StatusCode != 204 {
+		t.Errorf("patch = %d", resp.StatusCode)
+	}
+	if g := e.guide(t, "BS"); len(g.Channels) != 0 {
+		t.Errorf("disabled channel still in guide")
+	}
+}
+
+func TestRecordingDownload(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	res, _ := e.db.CreateReservation(ctx, model.Reservation{ProgramKey: model.ProgramKey{NetworkID: 4, ServiceID: 101, EventID: 5}, Type: config.BS, Title: "BS番組", Start: t0, End: t0.Add(time.Hour)})
+	path := filepath.Join(t.TempDir(), "20261126-2100_NHK BS_BS番組.ts")
+	os.WriteFile(path, []byte("0123456789"), 0o644)
+	id, _ := e.db.CreateRecording(ctx, model.Recording{ReservationID: res.ID, Path: path, Device: "s0", StartedAt: t0})
+
+	var recs []struct {
+		ID          int64  `json:"id"`
+		Title       string `json:"title"`
+		ChannelName string `json:"channel_name"`
+		Size        int64  `json:"size"`
+		FileExists  bool   `json:"file_exists"`
+	}
+	e.do(t, "GET", "/api/recordings", "", &recs)
+	if len(recs) != 1 || recs[0].Title != "BS番組" || recs[0].ChannelName != "NHK BS" || recs[0].Size != 10 || !recs[0].FileExists {
+		t.Errorf("recordings = %+v", recs)
+	}
+
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/recordings/"+itoa(id)+"/file", nil)
+	req.Header.Set("Range", "bytes=2-4")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 206 || string(body) != "234" || !strings.Contains(resp.Header.Get("Content-Disposition"), "UTF-8''") {
+		t.Errorf("download = %d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	if resp := e.do(t, "GET", "/api/recordings/999/file", "", nil); resp.StatusCode != 404 {
+		t.Errorf("missing recording = %d", resp.StatusCode)
+	}
+}
+
+func TestMisc(t *testing.T) {
+	e := setup(t)
+	var tuners []tuner.Status
+	e.do(t, "GET", "/api/tuners", "", &tuners)
+	if len(tuners) != 3 || tuners[0].Busy {
+		t.Errorf("tuners = %+v", tuners)
+	}
+	var st map[string]any
+	if resp := e.do(t, "GET", "/api/epg", "", &st); resp.StatusCode != 200 || st["running"] != false {
+		t.Errorf("epg status = %d %v", resp.StatusCode, st)
+	}
+	if resp := e.do(t, "POST", "/api/epg/update", "", nil); resp.StatusCode != 503 {
+		t.Errorf("epg update without scheduler = %d", resp.StatusCode)
+	}
+	var errBody map[string]string
+	if resp := e.do(t, "GET", "/api/nope", "", &errBody); resp.StatusCode != 404 || errBody["error"] == "" {
+		t.Errorf("unknown api = %d", resp.StatusCode)
+	}
+	if resp := e.do(t, "GET", "/api/programs?from=bad", "", nil); resp.StatusCode != 400 {
+		t.Errorf("bad from = %d", resp.StatusCode)
+	}
+	if resp := e.do(t, "GET", "/api/programs?from=0&to=99999999999", "", nil); resp.StatusCode != 400 {
+		t.Errorf("huge range = %d", resp.StatusCode)
+	}
+}
+
+func itoa(i int64) string { return strconv.FormatInt(i, 10) }
