@@ -1,22 +1,74 @@
 // Package model holds domain types shared across packages.
 package model
 
-import "videoserver/internal/config"
+import (
+	"time"
+
+	"videoserver/internal/config"
+)
 
 // Channel is one receivable service (a "局").
 type Channel struct {
+	ID                int64                `json:"id,omitempty"`
 	Type              config.BroadcastType `json:"type"`
 	Channel           string               `json:"channel"` // recpt1 channel: "27", "BS15_0", "CS2"
 	NetworkID         int                  `json:"network_id"`
 	TransportStreamID int                  `json:"transport_stream_id"`
 	ServiceID         int                  `json:"service_id"`
 	Name              string               `json:"name"`
+	Enabled           bool                 `json:"enabled"`
 }
 
-// Key identifies a service uniquely across broadcast types.
+// ServiceKey identifies a service uniquely across broadcast types.
 type ServiceKey struct {
 	NetworkID int
 	ServiceID int
 }
 
 func (c Channel) Key() ServiceKey { return ServiceKey{c.NetworkID, c.ServiceID} }
+
+// ProgramKey identifies one EPG event.
+type ProgramKey struct {
+	NetworkID int `json:"network_id"`
+	ServiceID int `json:"service_id"`
+	EventID   int `json:"event_id"`
+}
+
+type Program struct {
+	ProgramKey
+	Start      time.Time  `json:"start"`
+	End        time.Time  `json:"end"`
+	Title      string     `json:"title"`
+	Detail     string     `json:"detail"`
+	Extended   []ExtItem  `json:"extended"`
+	Genre      string     `json:"genre"` // 最初のジャンル大分類
+	Categories []Category `json:"categories"`
+	Video      string     `json:"video"` // "HD 16:9"
+	FreeCA     bool       `json:"free_ca"`
+}
+
+type ExtItem struct {
+	Description string `json:"description"`
+	Item        string `json:"item"`
+}
+
+type Category struct {
+	Large  string `json:"large"`
+	Middle string `json:"middle"`
+}
+
+// IsTVService reports whether a service is a regular TV service
+// (excluding one-seg, data and radio services).
+func IsTVService(bt config.BroadcastType, sid int) bool {
+	switch bt {
+	case config.GR:
+		// ISDB-T service_id = 地域種別(2) | 県複フラグ(1) | 事業者識別(4) | service type(2) | number(7);
+		// type 0 = TV, 1 = data, 3 = partial reception (one-seg).
+		// e.g. 1024/1032/1048 (NHK/Eテレ/TBS) = TV, 1408 (0x580) = one-seg.
+		return (sid>>7)&0x3 == 0
+	case config.BS:
+		// BS TV services use 101-399; 400-699 radio, 700+ data.
+		return sid < 400
+	}
+	return true
+}

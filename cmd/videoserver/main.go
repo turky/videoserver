@@ -3,28 +3,47 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"videoserver/internal/config"
+	"videoserver/internal/db"
 	"videoserver/internal/epgdump"
-	"videoserver/internal/model"
 	"videoserver/internal/recpt1"
-	"videoserver/internal/scan"
 )
 
 const usage = `usage: videoserver [-config config.toml] [-v] <command> [args]
 
 commands:
-  scan [-type all|GR|BS] [-all] [-o file]   受信可能なチャンネルを探して保存する
+  scan [-type all|GR|BS] [-all] [-o file]     受信可能なチャンネルを探してDBに登録する
+  channels                                    登録済みチャンネルの一覧
+  channels import <file>                      scan -o で書き出したJSONを取り込む
+  channels enable|disable <id>...             番組表・EPG取得の対象にする/外す
+  epg [-type all|GR|BS]                       番組表を取得してDBに保存する
+  programs [-at "2006-01-02 15:04"] [-type GR] 指定時刻に放送中の番組
 `
+
+// app bundles what the subcommands need.
+type app struct {
+	cfg config.Config
+	log *slog.Logger
+}
+
+func (a *app) openDB(ctx context.Context) (*db.DB, error) {
+	return db.Open(ctx, a.cfg.DBPath())
+}
+
+func (a *app) recpt1() recpt1.Runner {
+	return recpt1.Runner{Path: a.cfg.Recpt1.Path, Logger: a.log}
+}
+
+func (a *app) epgdump() epgdump.Runner {
+	return epgdump.Runner{Path: a.cfg.Epgdump.Path}
+}
 
 func main() {
 	fs := flag.NewFlagSet("videoserver", flag.ExitOnError)
@@ -49,6 +68,7 @@ func main() {
 		log.Error("load config", "err", err)
 		os.Exit(1)
 	}
+	a := &app{cfg: cfg, log: log}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -56,7 +76,13 @@ func main() {
 	cmd, args := fs.Arg(0), fs.Args()[1:]
 	switch cmd {
 	case "scan":
-		err = runScan(ctx, cfg, log, args)
+		err = a.runScan(ctx, args)
+	case "channels":
+		err = a.runChannels(ctx, args)
+	case "epg":
+		err = a.runEPG(ctx, args)
+	case "programs":
+		err = a.runPrograms(ctx, args)
 	default:
 		fs.Usage()
 		os.Exit(2)
@@ -65,71 +91,4 @@ func main() {
 		log.Error(cmd+" failed", "err", err)
 		os.Exit(1)
 	}
-}
-
-func runScan(ctx context.Context, cfg config.Config, log *slog.Logger, args []string) error {
-	fs := flag.NewFlagSet("scan", flag.ExitOnError)
-	typ := fs.String("type", "all", "all | GR | BS")
-	all := fs.Bool("all", false, "ワンセグ・データ・ラジオも含める")
-	out := fs.String("o", filepath.Join(cfg.Paths.DataDir, "channels.json"), "出力先")
-	fs.Parse(args)
-
-	s := &scan.Scanner{
-		Cfg:        cfg,
-		Recpt1:     recpt1.Runner{Path: cfg.Recpt1.Path, Logger: log},
-		Epgdump:    epgdump.Runner{Path: cfg.Epgdump.Path},
-		Log:        log,
-		IncludeAll: *all,
-	}
-
-	var (
-		chs  []model.Channel
-		errs []error
-	)
-	if *typ == "all" || *typ == "GR" {
-		log.Info("scanning GR", "from", cfg.Scan.GRChannelFrom, "to", cfg.Scan.GRChannelTo)
-		got, err := s.ScanGR(ctx)
-		chs = append(chs, got...)
-		errs = append(errs, err)
-	}
-	if *typ == "all" || *typ == "BS" {
-		log.Info("scanning BS", "channels", cfg.Scan.BSChannels)
-		got, err := s.ScanBS(ctx)
-		chs = append(chs, got...)
-		errs = append(errs, err)
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	// 一部の種別だけスキャンした場合は、既存ファイルの他の種別を残す
-	if *typ != "all" {
-		if b, err := os.ReadFile(*out); err == nil {
-			var prev []model.Channel
-			if err := json.Unmarshal(b, &prev); err != nil {
-				return fmt.Errorf("read existing %s: %w", *out, err)
-			}
-			for _, c := range prev {
-				if string(c.Type) != *typ {
-					chs = append(chs, c)
-				}
-			}
-		}
-	}
-	scan.SortChannels(chs)
-
-	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(chs, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*out, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	for _, c := range chs {
-		fmt.Printf("%-3s %-8s sid=%-6d %s\n", c.Type, c.Channel, c.ServiceID, c.Name)
-	}
-	log.Info("scan done", "services", len(chs), "output", *out)
-	return errors.Join(errs...)
 }

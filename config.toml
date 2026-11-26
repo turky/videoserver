@@ -36,3 +36,14 @@ bs_seconds = 20
 data_dir = "data"
 tmp_dir = "data/tmp"
 recording_dir = "recordings"
+
+[epg]
+daily_at = "04:00"
+# 地デジ: 物理チャンネルごと（60秒で約7日分取れる）
+gr_seconds = 60
+# BS: どのTSにも全局のEITが流れるが、揃うのに時間がかかる
+# （実測: 1TSで120秒→1週間分そろうのは27局中11局、240秒→32局中29局）。
+# BSチューナー2基で別々のTSを同時に受信して合算する。
+bs_channels = ["BS15_0", "BS13_0"]
+bs_seconds = 240
+retention_hours = 24

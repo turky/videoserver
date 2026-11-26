@@ -40,7 +40,7 @@ func (s *Scanner) ScanGR(ctx context.Context) ([]model.Channel, error) {
 	var found []model.Channel
 	for _, r := range results {
 		for _, c := range r.services {
-			if !s.IncludeAll && !isGRTV(c.ServiceID) {
+			if !s.IncludeAll && !model.IsTVService(config.GR, c.ServiceID) {
 				s.Log.Info("skip non-TV service", "channel", r.channel, "sid", c.ServiceID, "name", c.Name)
 				continue
 			}
@@ -67,7 +67,7 @@ func (s *Scanner) ScanBS(ctx context.Context) ([]model.Channel, error) {
 				s.Log.Warn("BS service without satellite info", "sid", c.ServiceID, "name", c.Name)
 				continue
 			}
-			if !s.IncludeAll && !isBSTV(c.ServiceID) {
+			if !s.IncludeAll && !model.IsTVService(config.BS, c.ServiceID) {
 				if !skipped[c.ServiceID] {
 					s.Log.Info("skip non-TV service", "channel", ch, "sid", c.ServiceID, "name", c.Name)
 					skipped[c.ServiceID] = true
@@ -84,7 +84,7 @@ func toModel(bt config.BroadcastType, channel string, c epgdump.Channel) model.C
 	return model.Channel{
 		Type: bt, Channel: channel,
 		NetworkID: c.NetworkID, TransportStreamID: c.TransportStreamID,
-		ServiceID: c.ServiceID, Name: c.Name,
+		ServiceID: c.ServiceID, Name: c.Name, Enabled: true,
 	}
 }
 
@@ -159,15 +159,6 @@ func (s *Scanner) probe(ctx context.Context, device, channel string, dur time.Du
 	}
 	return s.Epgdump.Dump(ctx, ts)
 }
-
-// isGRTV reports whether an ISDB-T service_id is a regular TV service.
-// service_id = 地域種別(2bit) | 県複フラグ(1) | 事業者識別(4) | service type(2) | number(7);
-// type 0 = TV, 1 = data, 3 = partial reception (one-seg).
-// e.g. 1024/1032/1048 (NHK/Eテレ/TBS) = TV, 1408 (0x580) = one-seg.
-func isGRTV(sid int) bool { return (sid>>7)&0x3 == 0 }
-
-// isBSTV: BS TV services use 101-399; 400-699 radio, 700+ data.
-func isBSTV(sid int) bool { return sid < 400 }
 
 // dedupe merges duplicate services. GR services received on several
 // physical channels (relay stations) keep the first channel.

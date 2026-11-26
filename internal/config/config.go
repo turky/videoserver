@@ -4,7 +4,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -25,6 +27,7 @@ type Config struct {
 	Epgdump EpgdumpConfig `toml:"epgdump"`
 	Tuners  []Tuner       `toml:"tuners"`
 	Scan    ScanConfig    `toml:"scan"`
+	EPG     EPGConfig     `toml:"epg"`
 	Paths   PathsConfig   `toml:"paths"`
 }
 
@@ -51,8 +54,16 @@ type ScanConfig struct {
 	BSSeconds     int      `toml:"bs_seconds"`
 }
 
+type EPGConfig struct {
+	DailyAt        string   `toml:"daily_at"`        // 毎日の取得時刻 "04:00"
+	GRSeconds      int      `toml:"gr_seconds"`      // 地デジ: 物理chごとの受信秒数
+	BSChannels     []string `toml:"bs_channels"`     // BS: 受信するTS（結果は合算）
+	BSSeconds      int      `toml:"bs_seconds"`      // BS: TSごとの受信秒数
+	RetentionHours int      `toml:"retention_hours"` // 終了後この時間を過ぎた番組を消す
+}
+
 type PathsConfig struct {
-	DataDir      string `toml:"data_dir"`      // DB, channels.json など
+	DataDir      string `toml:"data_dir"`      // videoserver.db など
 	TmpDir       string `toml:"tmp_dir"`       // EPG取得用の一時TS
 	RecordingDir string `toml:"recording_dir"` // 録画ファイルの保存先
 }
@@ -65,6 +76,11 @@ func Default() Config {
 			GRChannelFrom: 13, GRChannelTo: 62, GRSeconds: 15,
 			BSChannels: []string{"BS1_0", "BS3_0", "BS5_0", "BS9_0", "BS13_0", "BS15_0", "BS19_0", "BS21_0", "BS23_0"},
 			BSSeconds:  20,
+		},
+		EPG: EPGConfig{
+			DailyAt: "04:00", GRSeconds: 60,
+			BSChannels: []string{"BS15_0", "BS13_0"}, BSSeconds: 240,
+			RetentionHours: 24,
 		},
 		Paths: PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
 	}
@@ -105,11 +121,20 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if _, err := time.Parse("15:04", c.EPG.DailyAt); err != nil {
+		return fmt.Errorf("epg: daily_at %q: want HH:MM", c.EPG.DailyAt)
+	}
+	if c.EPG.GRSeconds <= 0 || c.EPG.BSSeconds <= 0 {
+		return fmt.Errorf("epg: gr_seconds and bs_seconds must be > 0")
+	}
 	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
 		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")
 	}
 	return nil
 }
+
+// DBPath is the SQLite database file.
+func (c Config) DBPath() string { return filepath.Join(c.Paths.DataDir, "videoserver.db") }
 
 // TunersFor returns the tuners that can receive bt, in config order.
 func (c Config) TunersFor(bt BroadcastType) []Tuner {

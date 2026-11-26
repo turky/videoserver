@@ -10,7 +10,7 @@ import (
 	"videoserver/internal/model"
 )
 
-func TestIsGRTV(t *testing.T) {
+func TestIsTVServiceGR(t *testing.T) {
 	for sid, want := range map[int]bool{
 		1024:  true,  // 0x0400 NHK総合1・東京
 		1025:  true,  // 0x0401 NHK総合2
@@ -20,8 +20,8 @@ func TestIsGRTV(t *testing.T) {
 		1408:  false, // 0x0580 ワンセグ（partial reception）
 		1152:  false, // 0x0480 データ
 	} {
-		if got := isGRTV(sid); got != want {
-			t.Errorf("isGRTV(%d) = %v, want %v", sid, got, want)
+		if got := model.IsTVService(config.GR, sid); got != want {
+			t.Errorf("IsTVService(%d) = %v, want %v", sid, got, want)
 		}
 	}
 }
