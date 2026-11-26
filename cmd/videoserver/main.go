@@ -25,6 +25,11 @@ commands:
   channels enable|disable <id>...             番組表・EPG取得の対象にする/外す
   epg [-type all|GR|BS]                       番組表を取得してDBに保存する
   programs [-at "2006-01-02 15:04"] [-type GR] 指定時刻に放送中の番組
+  reserve [list [-all]]                       予約の一覧
+  reserve add -sid N (-eid N | -at "...")     番組を予約する
+  reserve cancel <id>...                      予約の取り消し・録画中なら停止
+  recordings                                  録画の一覧
+  serve                                       予約録画を実行する常駐プロセス
 `
 
 // app bundles what the subcommands need.
@@ -83,6 +88,12 @@ func main() {
 		err = a.runEPG(ctx, args)
 	case "programs":
 		err = a.runPrograms(ctx, args)
+	case "reserve":
+		err = a.runReserve(ctx, args)
+	case "recordings":
+		err = a.runRecordings(ctx, args)
+	case "serve":
+		err = a.runServe(ctx, args)
 	default:
 		fs.Usage()
 		os.Exit(2)

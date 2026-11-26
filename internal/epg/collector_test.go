@@ -70,7 +70,7 @@ func newCollector(t *testing.T, rec *fakeRecorder) (*Collector, *db.DB) {
 	// fixtures are from 2026-11-25 15:00 JST; keep them within retention
 	now := time.Date(2026, 11, 25, 18, 0, 0, 0, time.Local)
 	return &Collector{
-		Cfg: cfg, DB: d, Pool: tuner.NewPool(cfg.Tuners), Recpt1: rec,
+		Cfg: cfg, DB: d, Tuners: tuner.NewManager(cfg.Tuners), Recpt1: rec,
 		Epgdump: fakeDumper{map[string]string{"27": "gr27.json", "BS15_0": "bs15.json", "16": "gr27.json"}},
 		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:     func() time.Time { return now },

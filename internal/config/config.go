@@ -28,6 +28,7 @@ type Config struct {
 	Tuners  []Tuner       `toml:"tuners"`
 	Scan    ScanConfig    `toml:"scan"`
 	EPG     EPGConfig     `toml:"epg"`
+	Record  RecordConfig  `toml:"record"`
 	Paths   PathsConfig   `toml:"paths"`
 }
 
@@ -62,6 +63,11 @@ type EPGConfig struct {
 	RetentionHours int      `toml:"retention_hours"` // 終了後この時間を過ぎた番組を消す
 }
 
+type RecordConfig struct {
+	PreMarginSeconds  int `toml:"pre_margin_seconds"`  // 番組開始の何秒前から録るか
+	PostMarginSeconds int `toml:"post_margin_seconds"` // 番組終了後に何秒余分に録るか
+}
+
 type PathsConfig struct {
 	DataDir      string `toml:"data_dir"`      // videoserver.db など
 	TmpDir       string `toml:"tmp_dir"`       // EPG取得用の一時TS
@@ -82,7 +88,8 @@ func Default() Config {
 			BSChannels: []string{"BS15_0", "BS13_0"}, BSSeconds: 240,
 			RetentionHours: 24,
 		},
-		Paths: PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
+		Record: RecordConfig{PreMarginSeconds: 5, PostMarginSeconds: 0},
+		Paths:  PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
 	}
 }
 
@@ -126,6 +133,9 @@ func (c Config) Validate() error {
 	}
 	if c.EPG.GRSeconds <= 0 || c.EPG.BSSeconds <= 0 {
 		return fmt.Errorf("epg: gr_seconds and bs_seconds must be > 0")
+	}
+	if c.Record.PreMarginSeconds < 0 || c.Record.PostMarginSeconds < 0 {
+		return fmt.Errorf("record: margins must be >= 0")
 	}
 	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
 		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")

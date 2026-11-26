@@ -32,6 +32,11 @@ gr_seconds = 15
 bs_channels = ["BS1_0", "BS3_0", "BS5_0", "BS9_0", "BS13_0", "BS15_0", "BS19_0", "BS21_0", "BS23_0"]
 bs_seconds = 20
 
+[record]
+# 開始の数秒前から録る。終了側は余分に録ると直後の番組の予約とチューナーを取り合うので 0
+pre_margin_seconds = 5
+post_margin_seconds = 0
+
 [paths]
 data_dir = "data"
 tmp_dir = "data/tmp"

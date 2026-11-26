@@ -18,11 +18,12 @@ import (
 	"videoserver/internal/epgdump"
 	"videoserver/internal/model"
 	"videoserver/internal/recpt1"
+	"videoserver/internal/tuner"
 )
 
-// TunerPool lends tuner devices (implemented by tuner.Pool).
-type TunerPool interface {
-	Acquire(ctx context.Context, bt config.BroadcastType) (device string, release func(), err error)
+// Tuners lends tuner devices (implemented by tuner.Manager).
+type Tuners interface {
+	Acquire(ctx context.Context, bt config.BroadcastType, prio tuner.Priority, label string) (*tuner.Lease, error)
 }
 
 type Recorder interface {
@@ -36,7 +37,7 @@ type Dumper interface {
 type Collector struct {
 	Cfg     config.Config
 	DB      *db.DB
-	Pool    TunerPool
+	Tuners  Tuners
 	Recpt1  Recorder
 	Epgdump Dumper
 	Log     *slog.Logger
@@ -171,15 +172,16 @@ func (c *Collector) plan(ctx context.Context, types []config.BroadcastType) ([]c
 }
 
 func (c *Collector) collectOne(ctx context.Context, cp capture, seenAt time.Time) (db.UpsertStats, []model.Channel, error) {
-	dev, release, err := c.Pool.Acquire(ctx, cp.bt)
+	lease, err := c.Tuners.Acquire(ctx, cp.bt, tuner.PriorityEPG, "EPG "+cp.channel)
 	if err != nil {
 		return db.UpsertStats{}, nil, err
 	}
 	ts := filepath.Join(c.Cfg.Paths.TmpDir, "epg-"+cp.channel+".ts")
 	defer os.Remove(ts)
-	c.Log.Info("epg capture", "channel", cp.channel, "device", dev, "seconds", cp.dur.Seconds())
-	err = c.Recpt1.Record(ctx, recpt1.Options{Device: dev, Channel: cp.channel, Duration: cp.dur, Output: ts})
-	release() // epgdump does not need the tuner
+	c.Log.Info("epg capture", "channel", cp.channel, "device", lease.Device, "seconds", cp.dur.Seconds())
+	// lease.Context() is cancelled when a recording takes the tuner over
+	err = c.Recpt1.Record(lease.Context(), recpt1.Options{Device: lease.Device, Channel: cp.channel, Duration: cp.dur, Output: ts})
+	lease.Release() // epgdump does not need the tuner
 	if err != nil {
 		return db.UpsertStats{}, nil, err
 	}

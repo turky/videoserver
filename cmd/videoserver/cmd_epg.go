@@ -28,13 +28,21 @@ func (a *app) runEPG(ctx context.Context, args []string) error {
 	}
 	defer d.Close()
 	c := &epg.Collector{
-		Cfg: a.cfg, DB: d, Pool: tuner.NewPool(a.cfg.Tuners),
+		Cfg: a.cfg, DB: d, Tuners: tuner.NewManager(a.cfg.Tuners),
 		Recpt1: a.recpt1(), Epgdump: a.epgdump(), Log: a.log,
 	}
 	res, err := c.Run(ctx, types...)
 	a.log.Info("epg done", "result", res.String(), "failed", res.Failed)
 	if err != nil {
 		return err
+	}
+	// 番組の時間変更を予約に反映する（serve が動いていれば次のポーリングで録画中のものにも効く）
+	changed, err := d.SyncReservationTimes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range changed {
+		a.log.Info("reservation time changed", "id", r.ID, "title", r.Title, "start", r.Start.Format("01/02 15:04"), "end", r.End.Format("15:04"))
 	}
 
 	// 局ごとに何日先まで番組表が取れたか

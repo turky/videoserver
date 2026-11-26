@@ -72,3 +72,40 @@ func IsTVService(bt config.BroadcastType, sid int) bool {
 	}
 	return true
 }
+
+type ReservationStatus string
+
+const (
+	StatusScheduled ReservationStatus = "scheduled"
+	StatusRecording ReservationStatus = "recording"
+	StatusDone      ReservationStatus = "done"
+	StatusFailed    ReservationStatus = "failed"
+	StatusCancelled ReservationStatus = "cancelled"
+)
+
+// Active reports whether the reservation still occupies (or will occupy) a tuner.
+func (s ReservationStatus) Active() bool { return s == StatusScheduled || s == StatusRecording }
+
+type Reservation struct {
+	ID int64 `json:"id"`
+	ProgramKey
+	Type      config.BroadcastType `json:"type"`
+	Title     string               `json:"title"`
+	Start     time.Time            `json:"start"`
+	End       time.Time            `json:"end"`
+	Status    ReservationStatus    `json:"status"`
+	Note      string               `json:"note"`
+	CreatedAt time.Time            `json:"created_at"`
+}
+
+type Recording struct {
+	ID            int64             `json:"id"`
+	ReservationID int64             `json:"reservation_id"`
+	Path          string            `json:"path"`
+	Device        string            `json:"device"`
+	StartedAt     time.Time         `json:"started_at"`
+	EndedAt       time.Time         `json:"ended_at,omitzero"`
+	Size          int64             `json:"size"`
+	Status        ReservationStatus `json:"status"`
+	Error         string            `json:"error"`
+}
