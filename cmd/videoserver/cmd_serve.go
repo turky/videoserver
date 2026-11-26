@@ -11,6 +11,7 @@ import (
 	"videoserver/internal/api"
 	"videoserver/internal/epg"
 	"videoserver/internal/tuner"
+	"videoserver/web"
 )
 
 // runServe runs the recorder, the daily EPG job and the HTTP API until
@@ -40,7 +41,11 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 			rec.ApplyTimeChanges(changed)
 		},
 	}
-	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Log: a.log}
+	static := web.Handler()
+	if static == nil {
+		a.log.Warn("web UI is not built; run `make web` (API only)")
+	}
+	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Log: a.log, Static: static}
 
 	ln, err := net.Listen("tcp", a.cfg.Server.Listen)
 	if err != nil {
