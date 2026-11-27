@@ -111,6 +111,12 @@ export interface EpgStatus {
   next_run?: string;
 }
 
+export interface MenuLink {
+  label: string;
+  url: string;
+  new_tab: boolean;
+}
+
 export interface SystemStatus {
   disk: { path: string; total: number; free: number };
   min_free: number;
@@ -174,6 +180,7 @@ export const api = {
   setChannelEnabled: (id: number, enabled: boolean) => request<void>("PATCH", `api/channels/${id}`, { enabled }),
   setChannelOrder: (ids: number[]) => request<void>("PUT", "api/channels/order", { ids }),
   system: () => request<SystemStatus>("GET", "api/system"),
+  ui: () => request<{ links: MenuLink[] }>("GET", "api/ui"),
   tuners: () => request<TunerStatus[]>("GET", "api/tuners"),
   epg: () => request<EpgStatus>("GET", "api/epg"),
   epgUpdate: () => request<{ status: string }>("POST", "api/epg/update"),

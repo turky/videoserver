@@ -35,6 +35,7 @@ type Config struct {
 	Server  ServerConfig  `toml:"server"`
 	Paths   PathsConfig   `toml:"paths"`
 	Encode  EncodeConfig  `toml:"encode"`
+	UI      UIConfig      `toml:"ui"`
 
 	// Sources lists the files read, in order (not a setting).
 	Sources []string `toml:"-"`
@@ -90,6 +91,18 @@ type EncodeConfig struct {
 	Concurrency int      `toml:"concurrency"` // 同時に動かす ffmpeg の数
 	InputArgs   []string `toml:"input_args"`
 	OutputArgs  []string `toml:"output_args"`
+}
+
+// UIConfig: Web 画面の設定。
+type UIConfig struct {
+	// Links はメニューの右端に出すリンク（書いた順）。空にすると何も出さない
+	Links []Link `toml:"links"`
+}
+
+type Link struct {
+	Label  string `toml:"label" json:"label"`
+	URL    string `toml:"url" json:"url"`
+	NewTab bool   `toml:"new_tab" json:"new_tab"` // 新しいタブで開く
 }
 
 type ServerConfig struct {
@@ -159,6 +172,7 @@ func Default() Config {
 				"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
 			},
 		},
+		UI:    UIConfig{Links: []Link{{Label: "HOME", URL: "/"}}},
 		Paths: PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
 	}
 }
@@ -216,6 +230,21 @@ func (c *Config) decodeFile(path string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
+	}
+	// [[tuners]] や [[ui.links]] のような表の配列は、書いたファイルで丸ごと
+	// 置き換える。toml は既存の要素を再利用して書かれていない項目を残すので、
+	// 先に空にしておく
+	var raw map[string]any
+	if _, err := toml.Decode(string(b), &raw); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if _, ok := raw["tuners"]; ok {
+		c.Tuners = nil
+	}
+	if ui, ok := raw["ui"].(map[string]any); ok {
+		if _, ok := ui["links"]; ok {
+			c.UI.Links = nil
+		}
 	}
 	md, err := toml.Decode(string(b), c)
 	if err != nil {
@@ -286,6 +315,11 @@ func (c Config) Validate() error {
 	}
 	if b := c.Server.BasePath; strings.ContainsAny(b, "?#%\\ ") || strings.Contains(b, "..") {
 		return fmt.Errorf("server: base_path %q: use a plain path such as \"/videoserver\"", b)
+	}
+	for i, l := range c.UI.Links {
+		if strings.TrimSpace(l.Label) == "" || strings.TrimSpace(l.URL) == "" {
+			return fmt.Errorf("ui: links[%d]: label and url are required", i)
+		}
 	}
 	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
 		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")

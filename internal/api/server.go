@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"videoserver/internal/config"
 	"videoserver/internal/db"
 	"videoserver/internal/encoder"
 	"videoserver/internal/epg"
@@ -31,7 +32,9 @@ type Server struct {
 	// BasePath mounts everything under this path (e.g. "/videoserver";
 	// "" = "/"), for a reverse proxy that forwards the path unchanged.
 	BasePath string
-	Now      func() time.Time
+	// Links are shown at the right end of the menu.
+	Links []config.Link
+	Now   func() time.Time
 }
 
 func (s *Server) now() time.Time {
@@ -61,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/epg", s.epgStatus)
 	mux.HandleFunc("POST /api/epg/update", s.epgUpdate)
 	mux.HandleFunc("GET /api/system", s.system)
+	mux.HandleFunc("GET /api/ui", s.ui)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

@@ -463,7 +463,8 @@ func TestBasePath(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 	static := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ui:"+r.URL.Path) })
-	s := &Server{DB: d, Log: log, Static: static, BasePath: "/videoserver"}
+	s := &Server{DB: d, Log: log, Static: static, BasePath: "/videoserver",
+		Links: []config.Link{{Label: "HOME", URL: "/"}}}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	c := srv.Client()
@@ -483,6 +484,7 @@ func TestBasePath(t *testing.T) {
 		{"/videoserver/", "ui:/"},
 		{"/videoserver/assets/x.js", "ui:/assets/x.js"},
 		{"/videoserver/api/channels", "[]"},
+		{"/videoserver/api/ui", `{"links":[{"label":"HOME","url":"/","new_tab":false}]}`},
 	} {
 		res, body := get(tc.path)
 		if res.StatusCode != 200 || strings.TrimSpace(body) != tc.want {

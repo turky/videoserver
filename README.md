@@ -34,7 +34,7 @@ bin/videoserver serve         # http://<このPC>:8080/ を開く
 2. `~/.config/videoserver/videoserver_conf.toml`
 3. `/etc/videoserver/videoserver_conf.toml`
 
-変えたい項目だけ書けば足ります。`[[tuners]]` のような配列は、書いた場合は丸ごと置き換わります。相対パスは `videoserver_conf.toml` のある場所が基準です。存在しない項目名を書くとエラーで止まるので、書き間違いに気づけます。
+変えたい項目だけ書けば足ります。`[[tuners]]` や `[[ui.links]]` のような配列は、書いた場合は丸ごと置き換わります（元の要素の項目は引き継ぎません）。相対パスは `videoserver_conf.toml` のある場所が基準です。存在しない項目名を書くとエラーで止まるので、書き間違いに気づけます。
 
 ```toml
 # ~/.config/videoserver/videoserver_conf.toml の例
@@ -57,6 +57,23 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now videoserver
 journalctl -u videoserver -f
 ```
+
+### メニューのリンク
+
+Web 画面のメニューの右端に、任意のリンクを出せます。既定は「HOME」（`/` へのリンク）です。`videoserver_conf.toml` に `[[ui.links]]` を書くと、既定のリンクは丸ごと置き換わります。
+
+```toml
+[[ui.links]]
+label = "HOME"
+url = "/"
+
+[[ui.links]]
+label = "NAS"
+url = "http://nas.local/"
+new_tab = true     # 新しいタブで開く
+```
+
+リンクを何も出さないときは、`[ui]` に `links = []` と書きます。
 
 ## nginx などのリバースプロキシの下に置く
 

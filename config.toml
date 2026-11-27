@@ -48,6 +48,13 @@ listen = ":8080"
 # "/videoserver"（nginx 側は proxy_pass にパスを付けず、パスを変えずに転送する）。空なら "/"
 base_path = ""
 
+[ui]
+# メニューの右端に出すリンク。[[ui.links]] を並べた順に出る。new_tab = true で新しいタブで開く。
+# videoserver_conf.toml に [[ui.links]] を書くと丸ごと置き換わる。何も出さないなら links = []
+[[ui.links]]
+label = "HOME"
+url = "/"
+
 [paths]
 data_dir = "data"
 tmp_dir = "data/tmp"

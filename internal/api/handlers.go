@@ -641,3 +641,12 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		"reservations_need": uint64(need),
 	})
 }
+
+// ui returns settings for the web UI ([ui] in the config).
+func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
+	links := s.Links
+	if links == nil {
+		links = []config.Link{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": links})
+}

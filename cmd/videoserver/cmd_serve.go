@@ -54,7 +54,7 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 		InputArgs: a.cfg.Encode.InputArgs, OutputArgs: a.cfg.Encode.OutputArgs, Dir: a.cfg.Paths.EncodeDir, Log: a.log,
 	}
 	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Enc: enc, Log: a.log, Static: static,
-		BasePath: a.cfg.Server.Base()}
+		BasePath: a.cfg.Server.Base(), Links: a.cfg.UI.Links}
 
 	ln, err := net.Listen("tcp", a.cfg.Server.Listen)
 	if err != nil {

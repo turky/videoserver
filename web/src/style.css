@@ -541,8 +541,16 @@ button.tiny {
   background: repeating-linear-gradient(45deg, var(--conflict) 0 4px, transparent 4px 8px);
   opacity: 0.8;
 }
-.disk-alert {
+.header-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+nav.links a {
+  color: var(--accent);
+}
+.disk-alert {
   font-size: 0.85rem;
   color: var(--danger);
   text-decoration: none;

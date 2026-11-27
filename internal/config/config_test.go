@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,5 +114,64 @@ func TestBasePath(t *testing.T) {
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "base_path") {
 			t.Errorf("Validate(%q) = %v", bad, err)
 		}
+	}
+}
+
+func TestUILinks(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	base := write(t, filepath.Join(repo, "config.toml"), baseTOML+`
+[ui]
+[[ui.links]]
+label = "HOME"
+url = "/"
+`)
+	cfg, err := Load(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.UI.Links) != 1 || cfg.UI.Links[0] != (Link{Label: "HOME", URL: "/"}) {
+		t.Errorf("links = %+v", cfg.UI.Links)
+	}
+	// 上書きするファイルに書くと丸ごと置き換わる
+	local := write(t, filepath.Join(home, "a", LocalFileName), `
+[[ui.links]]
+label = "NAS"
+url = "http://nas.local/"
+new_tab = true
+
+[[ui.links]]
+label = "TOP"
+url = "/"
+`)
+	cfg, err = Load(base, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Link{{Label: "NAS", URL: "http://nas.local/", NewTab: true}, {Label: "TOP", URL: "/"}}
+	if !slices.Equal(cfg.UI.Links, want) {
+		t.Errorf("links = %+v", cfg.UI.Links)
+	}
+	// links = [] で消せる
+	none := write(t, filepath.Join(home, "b", LocalFileName), "[ui]\nlinks = []\n")
+	if cfg, err = Load(base, none); err != nil || len(cfg.UI.Links) != 0 {
+		t.Errorf("links = %+v, err = %v", cfg.UI.Links, err)
+	}
+	// 既定は HOME → /
+	if d := Default().UI.Links; len(d) != 1 || d[0].Label != "HOME" || d[0].URL != "/" {
+		t.Errorf("default links = %+v", d)
+	}
+	bad := write(t, filepath.Join(home, "c", LocalFileName), "[[ui.links]]\nlabel = \"x\"\n")
+	if _, err := Load(base, bad); err == nil || !strings.Contains(err.Error(), "ui: links[0]") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// 上書きファイルの [[tuners]] は既存の要素の項目を引き継がない
+func TestOverlayReplacesTables(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	base := write(t, filepath.Join(repo, "config.toml"), baseTOML)
+	local := write(t, filepath.Join(home, LocalFileName), "[[tuners]]\ndevice = \"/dev/x\"\n")
+	if _, err := Load(base, local); err == nil {
+		t.Error("tuner without types must be rejected, not inherit them")
 	}
 }
