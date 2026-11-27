@@ -39,6 +39,7 @@ stop_free_gb = 5
 [paths]
 recording_dir = "/media/disk/video/ts"
 tmp_dir = "tmp"
+encode_dir = "mp4"
 `)
 	cfg, err := Load(base, local)
 	if err != nil {
@@ -48,7 +49,8 @@ tmp_dir = "tmp"
 		t.Errorf("recording_dir = %s", cfg.Paths.RecordingDir)
 	}
 	// 相対パスは、それを書いたファイルの場所が基準
-	if cfg.Paths.DataDir != filepath.Join(repo, "data") || cfg.Paths.TmpDir != filepath.Join(home, "conf", "tmp") {
+	if cfg.Paths.DataDir != filepath.Join(repo, "data") || cfg.Paths.TmpDir != filepath.Join(home, "conf", "tmp") ||
+		cfg.Paths.EncodeDir != filepath.Join(home, "conf", "mp4") {
 		t.Errorf("paths = %+v", cfg.Paths)
 	}
 	// 上書きしなかった設定は残る
@@ -88,5 +90,28 @@ func TestLocalPath(t *testing.T) {
 	t.Setenv(LocalEnv, filepath.Join(home, "missing.toml"))
 	if _, err := LocalPath(); err == nil {
 		t.Error("missing env file: want error")
+	}
+}
+
+func TestBasePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "/": "", "/videoserver": "/videoserver", "/videoserver/": "/videoserver",
+		"videoserver": "/videoserver", " /tv/rec/ ": "/tv/rec",
+	} {
+		s := ServerConfig{Listen: "127.0.0.1:8080", BasePath: in}
+		if got := s.Base(); got != want {
+			t.Errorf("Base(%q) = %q, want %q", in, got, want)
+		}
+		if got := s.LocalURL(); got != "http://127.0.0.1:8080"+want {
+			t.Errorf("LocalURL(%q) = %q", in, got)
+		}
+	}
+	for _, bad := range []string{"/a?b", "/a#b", "/../x", "/a b"} {
+		c := Default()
+		c.Tuners = []Tuner{{Device: "t0", Types: []BroadcastType{GR}}}
+		c.Server.BasePath = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "base_path") {
+			t.Errorf("Validate(%q) = %v", bad, err)
+		}
 	}
 }

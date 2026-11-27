@@ -44,11 +44,23 @@ stop_free_gb = 2
 [server]
 # 認証なし。":8080" は LAN 内の他の端末からも操作できる。このPCだけにするなら "127.0.0.1:8080"
 listen = ":8080"
+# アプリケーションのルート URL。nginx などで http://host/videoserver/ に転送するなら
+# "/videoserver"（nginx 側は proxy_pass にパスを付けず、パスを変えずに転送する）。空なら "/"
+base_path = ""
 
 [paths]
 data_dir = "data"
 tmp_dir = "data/tmp"
 recording_dir = "recordings"
+# エンコードした MP4 の保存先。空なら TS と同じディレクトリに作る
+encode_dir = ""
+
+[encode]
+# 録画一覧の「エンコード」で TS を MP4 にする。保存先は [paths] encode_dir。
+# 既定は libx264 veryfast / CRF 23（実測: 1 分の地デジ 107MB → 13MB、16 コアで実時間の約 15 倍速）。
+# ffmpeg は nice 10 で動くので録画の邪魔はしない。引数を変えるときは input_args / output_args を書く
+ffmpeg_path = "ffmpeg"
+concurrency = 1
 
 [epg]
 daily_at = "04:00"

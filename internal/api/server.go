@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"videoserver/internal/db"
+	"videoserver/internal/encoder"
 	"videoserver/internal/epg"
 	"videoserver/internal/recorder"
 	"videoserver/internal/tuner"
@@ -22,10 +24,14 @@ type Server struct {
 	Rec    *recorder.Service
 	Tuners *tuner.Manager
 	EPG    *epg.Daily
+	Enc    *encoder.Service
 	Log    *slog.Logger
 	// Static serves the web UI at "/" (nil: a short notice).
 	Static http.Handler
-	Now    func() time.Time
+	// BasePath mounts everything under this path (e.g. "/videoserver";
+	// "" = "/"), for a reverse proxy that forwards the path unchanged.
+	BasePath string
+	Now      func() time.Time
 }
 
 func (s *Server) now() time.Time {
@@ -47,6 +53,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/reservations/{id}", s.cancelReservation)
 	mux.HandleFunc("GET /api/recordings", s.listRecordings)
 	mux.HandleFunc("GET /api/recordings/{id}/file", s.recordingFile)
+	mux.HandleFunc("GET /api/recordings/{id}/mp4", s.recordingMP4)
+	mux.HandleFunc("DELETE /api/recordings/{id}", s.deleteRecording)
+	mux.HandleFunc("POST /api/recordings/{id}/encode", s.startEncode)
+	mux.HandleFunc("DELETE /api/recordings/{id}/encode", s.cancelEncode)
 	mux.HandleFunc("GET /api/tuners", s.tuners)
 	mux.HandleFunc("GET /api/epg", s.epgStatus)
 	mux.HandleFunc("POST /api/epg/update", s.epgUpdate)
@@ -62,7 +72,28 @@ func (s *Server) Handler() http.Handler {
 			w.Write([]byte("videoserver API is running. Web UI is not built yet.\n"))
 		})
 	}
-	return s.logRequests(mux)
+	return s.logRequests(s.mount(mux))
+}
+
+// mount serves h under BasePath. "/" and BasePath without the trailing slash
+// redirect to BasePath + "/" (the UI uses relative URLs, so it needs the slash).
+func (s *Server) mount(h http.Handler) http.Handler {
+	base := strings.TrimSuffix(s.BasePath, "/")
+	if base == "" {
+		return h
+	}
+	root := http.NewServeMux()
+	root.Handle(base+"/", http.StripPrefix(base, h))
+	redirect := func(w http.ResponseWriter, r *http.Request) {
+		u := base + "/"
+		if r.URL.RawQuery != "" {
+			u += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, u, http.StatusMovedPermanently)
+	}
+	root.HandleFunc("GET "+base, redirect)
+	root.HandleFunc("GET /{$}", redirect)
+	return root
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {

@@ -547,3 +547,97 @@ button.tiny {
   color: var(--danger);
   text-decoration: none;
 }
+
+/* --- recordings --- */
+.page.wide {
+  max-width: 80rem;
+}
+td.files {
+  min-width: 17rem;
+}
+.file-line {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.file-line + .file-line {
+  margin-top: 0.25rem;
+}
+.ftype {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+  width: 2.2rem;
+}
+.file-line .num {
+  min-width: 4.5rem;
+  text-align: right;
+}
+.badge-done {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fff;
+  background: #2e8b57;
+  border-radius: 3px;
+  padding: 0 0.35rem;
+}
+.progress {
+  display: inline-block;
+  width: 6rem;
+  height: 0.5rem;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+  align-self: center;
+}
+.progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.5s;
+}
+td.actions-cell {
+  text-align: right;
+}
+.actions-cell button + button {
+  margin-left: 0.4rem;
+}
+.dialog.narrow {
+  width: min(28rem, calc(100vw - 2rem));
+}
+
+/* 録画一覧の一括選択 */
+.select-links {
+  display: inline-flex;
+  gap: 0.8rem;
+  font-size: 0.9em;
+}
+.select-links + button {
+  margin-left: auto;
+}
+table.list th.check,
+table.list td.check {
+  width: 1.6rem;
+  padding-right: 0;
+}
+table.list td.check input {
+  width: 1rem;
+  height: 1rem;
+  cursor: pointer;
+}
+table.list td.check input:disabled {
+  cursor: not-allowed;
+}
+table.list tr.selected td {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.bulk-list {
+  max-height: 14rem;
+  overflow-y: auto;
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+.bulk-list .badge-done {
+  margin-left: 0.4rem;
+}

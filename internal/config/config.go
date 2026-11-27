@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -32,6 +34,7 @@ type Config struct {
 	Record  RecordConfig  `toml:"record"`
 	Server  ServerConfig  `toml:"server"`
 	Paths   PathsConfig   `toml:"paths"`
+	Encode  EncodeConfig  `toml:"encode"`
 
 	// Sources lists the files read, in order (not a setting).
 	Sources []string `toml:"-"`
@@ -80,11 +83,37 @@ type RecordConfig struct {
 func (r RecordConfig) MinFreeBytes() uint64  { return uint64(r.MinFreeGB * 1e9) }
 func (r RecordConfig) StopFreeBytes() uint64 { return uint64(r.StopFreeGB * 1e9) }
 
-type ServerConfig struct {
-	Listen string `toml:"listen"` // ":8080" = 全インタフェース、"127.0.0.1:8080" = このPCのみ
+// EncodeConfig: 録画を MP4 にする ffmpeg の設定。
+// 実行されるのは ffmpeg <input_args> -i <ts> <output_args> -f mp4 <出力>
+type EncodeConfig struct {
+	FFmpegPath  string   `toml:"ffmpeg_path"`
+	Concurrency int      `toml:"concurrency"` // 同時に動かす ffmpeg の数
+	InputArgs   []string `toml:"input_args"`
+	OutputArgs  []string `toml:"output_args"`
 }
 
-// LocalURL is the base URL to reach the server from this machine.
+type ServerConfig struct {
+	Listen string `toml:"listen"` // ":8080" = 全インタフェース、"127.0.0.1:8080" = このPCのみ
+	// BasePath はアプリケーションのルート URL（例 "/videoserver"）。nginx などで
+	// パスを変えずに転送するときに使う。空なら "/"
+	BasePath string `toml:"base_path"`
+}
+
+// Base returns BasePath normalized to "" or "/a/b" (no trailing slash).
+func (s ServerConfig) Base() string {
+	b := strings.TrimSpace(s.BasePath)
+	if b == "" {
+		return ""
+	}
+	b = path.Clean("/" + b)
+	if b == "/" {
+		return ""
+	}
+	return b
+}
+
+// LocalURL is the base URL to reach the server from this machine
+// (including the base path).
 func (s ServerConfig) LocalURL() string {
 	host, port, err := net.SplitHostPort(s.Listen)
 	if err != nil {
@@ -93,13 +122,14 @@ func (s ServerConfig) LocalURL() string {
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return "http://" + net.JoinHostPort(host, port)
+	return "http://" + net.JoinHostPort(host, port) + s.Base()
 }
 
 type PathsConfig struct {
 	DataDir      string `toml:"data_dir"`      // videoserver.db など
 	TmpDir       string `toml:"tmp_dir"`       // EPG取得用の一時TS
 	RecordingDir string `toml:"recording_dir"` // 録画ファイルの保存先
+	EncodeDir    string `toml:"encode_dir"`    // MP4 の保存先（空なら TS と同じ場所）
 }
 
 func Default() Config {
@@ -118,7 +148,18 @@ func Default() Config {
 		},
 		Record: RecordConfig{PreMarginSeconds: 5, PostMarginSeconds: 0, MinFreeGB: 10, StopFreeGB: 2},
 		Server: ServerConfig{Listen: ":8080"},
-		Paths:  PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
+		Encode: EncodeConfig{
+			FFmpegPath:  "ffmpeg",
+			Concurrency: 1,
+			InputArgs:   []string{"-analyzeduration", "10M", "-probesize", "10M", "-fflags", "+genpts+discardcorrupt"},
+			OutputArgs: []string{
+				"-map", "0:v:0", "-map", "0:a:0", "-sn", "-dn",
+				"-vf", "bwdif=mode=send_frame:parity=auto",
+				"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+				"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+			},
+		},
+		Paths: PathsConfig{DataDir: "data", TmpDir: "data/tmp", RecordingDir: "recordings"},
 	}
 }
 
@@ -191,7 +232,7 @@ func (c *Config) decodeFile(path string) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range []*string{&c.Paths.DataDir, &c.Paths.TmpDir, &c.Paths.RecordingDir} {
+	for _, p := range []*string{&c.Paths.DataDir, &c.Paths.TmpDir, &c.Paths.RecordingDir, &c.Paths.EncodeDir} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(base, *p)
 		}
@@ -231,6 +272,9 @@ func (c Config) Validate() error {
 	if c.Record.PreMarginSeconds < 0 || c.Record.PostMarginSeconds < 0 {
 		return fmt.Errorf("record: margins must be >= 0")
 	}
+	if c.Encode.Concurrency < 1 {
+		return fmt.Errorf("encode: concurrency must be >= 1")
+	}
 	if c.Record.MinFreeGB < 0 || c.Record.StopFreeGB < 0 {
 		return fmt.Errorf("record: min_free_gb and stop_free_gb must be >= 0")
 	}
@@ -239,6 +283,9 @@ func (c Config) Validate() error {
 	}
 	if _, _, err := net.SplitHostPort(c.Server.Listen); err != nil {
 		return fmt.Errorf("server: listen %q: %w", c.Server.Listen, err)
+	}
+	if b := c.Server.BasePath; strings.ContainsAny(b, "?#%\\ ") || strings.Contains(b, "..") {
+		return fmt.Errorf("server: base_path %q: use a plain path such as \"/videoserver\"", b)
 	}
 	if c.Scan.GRChannelFrom > c.Scan.GRChannelTo {
 		return fmt.Errorf("scan: gr_channel_from > gr_channel_to")

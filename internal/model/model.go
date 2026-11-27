@@ -108,4 +108,28 @@ type Recording struct {
 	Size          int64             `json:"size"`
 	Status        ReservationStatus `json:"status"`
 	Error         string            `json:"error"`
+	Encode        Encode            `json:"encode"`
+}
+
+// EncodeStatus is the state of the MP4 encode of a recording.
+type EncodeStatus string
+
+const (
+	EncodeNone      EncodeStatus = ""
+	EncodeQueued    EncodeStatus = "queued"
+	EncodeRunning   EncodeStatus = "running"
+	EncodeDone      EncodeStatus = "done"
+	EncodeFailed    EncodeStatus = "failed"
+	EncodeCancelled EncodeStatus = "cancelled"
+)
+
+// Active reports whether the encode is waiting or running.
+func (s EncodeStatus) Active() bool { return s == EncodeQueued || s == EncodeRunning }
+
+type Encode struct {
+	Status    EncodeStatus `json:"status"`
+	Path      string       `json:"path"`
+	Size      int64        `json:"size"`
+	Error     string       `json:"error"`
+	EncodedAt time.Time    `json:"encoded_at,omitzero"`
 }

@@ -12,6 +12,7 @@ import (
 
 	"videoserver/internal/config"
 	"videoserver/internal/db"
+	"videoserver/internal/encoder"
 	"videoserver/internal/epg"
 	"videoserver/internal/model"
 	"videoserver/internal/recorder"
@@ -349,7 +350,10 @@ type recordingView struct {
 	ChannelName string    `json:"channel_name"`
 	Start       time.Time `json:"program_start"`
 	End         time.Time `json:"program_end"`
-	FileExists  bool      `json:"file_exists"`
+	FileExists  bool      `json:"file_exists"` // TS
+	MP4Exists   bool      `json:"mp4_exists"`
+	// EncodeProgress は実行中のエンコードの進み具合（0〜1）
+	EncodeProgress *float64 `json:"encode_progress"`
 }
 
 func (s *Server) listRecordings(w http.ResponseWriter, r *http.Request) {
@@ -374,22 +378,61 @@ func (s *Server) listRecordings(w http.ResponseWriter, r *http.Request) {
 			v.FileExists = true
 			v.Size = fi.Size() // 録画中でも現在のサイズを返す
 		}
+		if rec.Encode.Path != "" {
+			if fi, err := os.Stat(rec.Encode.Path); err == nil {
+				v.MP4Exists = true
+				v.Encode.Size = fi.Size()
+			}
+		}
+		if s.Enc != nil {
+			if p, ok := s.Enc.Progress(rec.ID); ok {
+				v.EncodeProgress = &p
+			}
+		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) recordingFile(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(w, r, "id")
+	rec, ok := s.recording(w, r)
+	if ok {
+		s.serveFile(w, r, rec.Path, "video/mp2t", fmt.Sprintf("recording-%d.ts", rec.ID), "attachment")
+	}
+}
+
+// recordingMP4 serves the encoded MP4 inline so that browsers can play it.
+func (s *Server) recordingMP4(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.recording(w, r)
 	if !ok {
 		return
+	}
+	if rec.Encode.Status != model.EncodeDone || rec.Encode.Path == "" {
+		writeError(w, http.StatusNotFound, "not encoded")
+		return
+	}
+	disp := "inline"
+	if r.URL.Query().Get("download") != "" {
+		disp = "attachment"
+	}
+	s.serveFile(w, r, rec.Encode.Path, "video/mp4", fmt.Sprintf("recording-%d.mp4", rec.ID), disp)
+}
+
+func (s *Server) recording(w http.ResponseWriter, r *http.Request) (model.Recording, bool) {
+	id, ok := pathInt(w, r, "id")
+	if !ok {
+		return model.Recording{}, false
 	}
 	rec, err := s.DB.GetRecording(r.Context(), id)
 	if err != nil {
 		s.internalError(w, r, err)
-		return
+		return rec, false
 	}
-	f, err := os.Open(rec.Path)
+	return rec, true
+}
+
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, path, ctype, fallbackName, disposition string) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		writeError(w, http.StatusNotFound, "file not found")
 		return
@@ -404,10 +447,108 @@ func (s *Server) recordingFile(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	name := filepath.Base(rec.Path)
-	w.Header().Set("Content-Type", "video/mp2t")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="recording-%d.ts"; filename*=UTF-8''%s`, rec.ID, url.PathEscape(name)))
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`,
+		disposition, fallbackName, url.PathEscape(filepath.Base(path))))
 	http.ServeContent(w, r, "", fi.ModTime(), f) // Range 対応
+}
+
+// deleteRecording removes files of a recording.
+//
+//	?target=ts  (default) the TS only; the entry stays while an MP4 remains
+//	?target=all the TS and the MP4, and the entry
+func (s *Server) deleteRecording(w http.ResponseWriter, r *http.Request) {
+	rec, ok := s.recording(w, r)
+	if !ok {
+		return
+	}
+	target := r.URL.Query().Get("target")
+	if target == "" {
+		target = "ts"
+	}
+	if target != "ts" && target != "all" {
+		writeError(w, http.StatusBadRequest, "target must be ts or all")
+		return
+	}
+	if rec.Status == model.StatusRecording {
+		writeError(w, http.StatusConflict, "録画中は削除できません")
+		return
+	}
+	if rec.Encode.Status.Active() {
+		writeError(w, http.StatusConflict, "エンコード中は削除できません。先にエンコードを中止してください")
+		return
+	}
+	remove := func(p string) error {
+		if p == "" {
+			return nil
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		s.Log.Info("file deleted", "recording", rec.ID, "path", p)
+		return nil
+	}
+	if err := remove(rec.Path); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	mp4Left := false
+	if target == "all" {
+		if err := remove(rec.Encode.Path); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	} else if rec.Encode.Path != "" {
+		_, err := os.Stat(rec.Encode.Path)
+		mp4Left = err == nil
+	}
+	if !mp4Left {
+		if err := s.DB.DeleteRecording(r.Context(), rec.ID); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) startEncode(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(w, r, "id")
+	if !ok {
+		return
+	}
+	if s.Enc == nil {
+		writeError(w, http.StatusServiceUnavailable, "encoder not running")
+		return
+	}
+	switch err := s.Enc.Enqueue(r.Context(), id); {
+	case errors.Is(err, encoder.ErrNotFinished), errors.Is(err, encoder.ErrAlreadyQueued):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, encoder.ErrNoSource):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
+	}
+}
+
+func (s *Server) cancelEncode(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(w, r, "id")
+	if !ok {
+		return
+	}
+	if s.Enc == nil {
+		writeError(w, http.StatusServiceUnavailable, "encoder not running")
+		return
+	}
+	switch err := s.Enc.Cancel(r.Context(), id); {
+	case errors.Is(err, encoder.ErrNotActive):
+		writeError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // --- tuners / epg ---

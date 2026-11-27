@@ -181,31 +181,96 @@ func (d *DB) FinishRecording(ctx context.Context, id int64, status model.Reserva
 	return err
 }
 
-// ListRecordings returns recordings, newest first.
-func (d *DB) ListRecordings(ctx context.Context, limit int) ([]model.Recording, error) {
-	rows, err := d.QueryContext(ctx, `SELECT id, reservation_id, path, device, started_at, ended_at, size, status, error
-		FROM recordings ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
+const recordingCols = `id, reservation_id, path, device, started_at, ended_at, size, status, error,
+	encode_status, encode_path, encode_size, encode_error, encoded_at`
+
+func scanRecording(sc interface{ Scan(...any) error }) (model.Recording, error) {
+	var (
+		r              model.Recording
+		started        int64
+		ended, encoded sql.NullInt64
+	)
+	err := sc.Scan(&r.ID, &r.ReservationID, &r.Path, &r.Device, &started, &ended, &r.Size, &r.Status, &r.Error,
+		&r.Encode.Status, &r.Encode.Path, &r.Encode.Size, &r.Encode.Error, &encoded)
+	r.StartedAt = time.Unix(started, 0)
+	if ended.Valid {
+		r.EndedAt = time.Unix(ended.Int64, 0)
+	}
+	if encoded.Valid {
+		r.Encode.EncodedAt = time.Unix(encoded.Int64, 0)
+	}
+	return r, err
+}
+
+func (d *DB) queryRecordings(ctx context.Context, where string, args ...any) ([]model.Recording, error) {
+	rows, err := d.QueryContext(ctx, `SELECT `+recordingCols+` FROM recordings `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []model.Recording
 	for rows.Next() {
-		var (
-			r       model.Recording
-			started int64
-			ended   sql.NullInt64
-		)
-		if err := rows.Scan(&r.ID, &r.ReservationID, &r.Path, &r.Device, &started, &ended, &r.Size, &r.Status, &r.Error); err != nil {
+		r, err := scanRecording(rows)
+		if err != nil {
 			return nil, err
-		}
-		r.StartedAt = time.Unix(started, 0)
-		if ended.Valid {
-			r.EndedAt = time.Unix(ended.Int64, 0)
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListRecordings returns recordings, newest first.
+func (d *DB) ListRecordings(ctx context.Context, limit int) ([]model.Recording, error) {
+	return d.queryRecordings(ctx, `ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
+}
+
+// ListRecordingsByEncodeStatus returns recordings whose encode is in one of statuses, oldest request first.
+func (d *DB) ListRecordingsByEncodeStatus(ctx context.Context, statuses ...model.EncodeStatus) ([]model.Recording, error) {
+	where, args := inClause("encode_status", statuses)
+	return d.queryRecordings(ctx, `WHERE `+where+` ORDER BY id`, args...)
+}
+
+// SetEncode updates the encode state of a recording. When from is given the
+// update only happens if the current status is one of them (it reports whether it did).
+func (d *DB) SetEncode(ctx context.Context, id int64, e model.Encode, from ...model.EncodeStatus) (bool, error) {
+	var encoded any
+	if !e.EncodedAt.IsZero() {
+		encoded = e.EncodedAt.Unix()
+	}
+	q := `UPDATE recordings SET encode_status = ?, encode_path = ?, encode_size = ?, encode_error = ?, encoded_at = ? WHERE id = ?`
+	args := []any{e.Status, e.Path, e.Size, e.Error, encoded, id}
+	if len(from) > 0 {
+		where, a := inClause("encode_status", from)
+		q += ` AND ` + where
+		args = append(args, a...)
+	}
+	res, err := d.ExecContext(ctx, q, args...)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// DeleteRecording removes the recording row (not the files).
+func (d *DB) DeleteRecording(ctx context.Context, id int64) error {
+	res, err := d.ExecContext(ctx, `DELETE FROM recordings WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func inClause[T any](col string, vals []T) (string, []any) {
+	ph := make([]string, len(vals))
+	args := make([]any, len(vals))
+	for i, v := range vals {
+		ph[i], args[i] = "?", v
+	}
+	return col + ` IN (` + strings.Join(ph, ",") + `)`, args
 }
 
 // FailStaleRecordings marks recordings left in "recording" (by a crashed
@@ -218,17 +283,5 @@ func (d *DB) FailStaleRecordings(ctx context.Context) error {
 
 // GetRecording returns one recording or sql.ErrNoRows.
 func (d *DB) GetRecording(ctx context.Context, id int64) (model.Recording, error) {
-	var (
-		r       model.Recording
-		started int64
-		ended   sql.NullInt64
-	)
-	err := d.QueryRowContext(ctx, `SELECT id, reservation_id, path, device, started_at, ended_at, size, status, error
-		FROM recordings WHERE id = ?`, id).
-		Scan(&r.ID, &r.ReservationID, &r.Path, &r.Device, &started, &ended, &r.Size, &r.Status, &r.Error)
-	r.StartedAt = time.Unix(started, 0)
-	if ended.Valid {
-		r.EndedAt = time.Unix(ended.Int64, 0)
-	}
-	return r, err
+	return scanRecording(d.QueryRowContext(ctx, `SELECT `+recordingCols+` FROM recordings WHERE id = ?`, id))
 }

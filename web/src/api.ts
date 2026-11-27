@@ -84,7 +84,16 @@ export interface Recording {
   channel_name: string;
   program_start: string;
   program_end: string;
-  file_exists: boolean;
+  file_exists: boolean; // TS
+  mp4_exists: boolean;
+  encode: {
+    status: "" | "queued" | "running" | "done" | "failed" | "cancelled";
+    path: string;
+    size: number;
+    error: string;
+    encoded_at?: string;
+  };
+  encode_progress: number | null;
 }
 
 export interface TunerStatus {
@@ -118,6 +127,8 @@ export class ApiError extends Error {
   }
 }
 
+// API の URL は相対パス（"api/..."）。アプリが /videoserver/ のような
+// サブパスに置かれても、ページの URL を基準に解決される。
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -141,25 +152,29 @@ export const api = {
   guide: (type: BroadcastType, from: Date, to: Date) =>
     request<Guide>(
       "GET",
-      `/api/programs?type=${type}&from=${Math.floor(from.getTime() / 1000)}&to=${Math.floor(to.getTime() / 1000)}`,
+      `api/programs?type=${type}&from=${Math.floor(from.getTime() / 1000)}&to=${Math.floor(to.getTime() / 1000)}`,
     ),
   program: (k: ProgramKey) =>
-    request<ProgramDetail>("GET", `/api/programs/${k.network_id}/${k.service_id}/${k.event_id}`),
+    request<ProgramDetail>("GET", `api/programs/${k.network_id}/${k.service_id}/${k.event_id}`),
   reserve: (k: ProgramKey) =>
-    request<ReservationView>("POST", "/api/reservations", {
+    request<ReservationView>("POST", "api/reservations", {
       network_id: k.network_id,
       service_id: k.service_id,
       event_id: k.event_id,
     }),
-  cancel: (id: number) => request<void>("DELETE", `/api/reservations/${id}`),
-  reservations: (all: boolean) => request<ReservationView[]>("GET", `/api/reservations?status=${all ? "all" : "active"}`),
-  recordings: () => request<Recording[]>("GET", "/api/recordings"),
-  recordingFileURL: (id: number) => `/api/recordings/${id}/file`,
-  channels: () => request<Channel[]>("GET", "/api/channels?all=1"),
-  setChannelEnabled: (id: number, enabled: boolean) => request<void>("PATCH", `/api/channels/${id}`, { enabled }),
-  setChannelOrder: (ids: number[]) => request<void>("PUT", "/api/channels/order", { ids }),
-  system: () => request<SystemStatus>("GET", "/api/system"),
-  tuners: () => request<TunerStatus[]>("GET", "/api/tuners"),
-  epg: () => request<EpgStatus>("GET", "/api/epg"),
-  epgUpdate: () => request<{ status: string }>("POST", "/api/epg/update"),
+  cancel: (id: number) => request<void>("DELETE", `api/reservations/${id}`),
+  reservations: (all: boolean) => request<ReservationView[]>("GET", `api/reservations?status=${all ? "all" : "active"}`),
+  recordings: () => request<Recording[]>("GET", "api/recordings"),
+  recordingFileURL: (id: number) => `api/recordings/${id}/file`,
+  recordingMP4URL: (id: number, download = false) => `api/recordings/${id}/mp4${download ? "?download=1" : ""}`,
+  encode: (id: number) => request<{ status: string }>("POST", `api/recordings/${id}/encode`),
+  cancelEncode: (id: number) => request<void>("DELETE", `api/recordings/${id}/encode`),
+  deleteRecording: (id: number, target: "ts" | "all") => request<void>("DELETE", `api/recordings/${id}?target=${target}`),
+  channels: () => request<Channel[]>("GET", "api/channels?all=1"),
+  setChannelEnabled: (id: number, enabled: boolean) => request<void>("PATCH", `api/channels/${id}`, { enabled }),
+  setChannelOrder: (ids: number[]) => request<void>("PUT", "api/channels/order", { ids }),
+  system: () => request<SystemStatus>("GET", "api/system"),
+  tuners: () => request<TunerStatus[]>("GET", "api/tuners"),
+  epg: () => request<EpgStatus>("GET", "api/epg"),
+  epgUpdate: () => request<{ status: string }>("POST", "api/epg/update"),
 };

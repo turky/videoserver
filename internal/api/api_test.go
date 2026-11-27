@@ -364,3 +364,140 @@ func TestChannelOrderAndSystem(t *testing.T) {
 		t.Errorf("system = %+v", sys)
 	}
 }
+
+func TestDeleteRecordingAndMP4(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	res, _ := e.db.CreateReservation(ctx, model.Reservation{ProgramKey: model.ProgramKey{NetworkID: 4, ServiceID: 101, EventID: 5}, Type: config.BS, Title: "BS番組", Start: t0, End: t0.Add(time.Hour)})
+	dir := t.TempDir()
+	newRec := func(name string, encoded bool) (int64, string, string) {
+		ts := filepath.Join(dir, name+".ts")
+		mp4 := filepath.Join(dir, name+".mp4")
+		os.WriteFile(ts, []byte("TS"), 0o644)
+		id, _ := e.db.CreateRecording(ctx, model.Recording{ReservationID: res.ID, Path: ts, Device: "s0", StartedAt: t0})
+		e.db.FinishRecording(ctx, id, model.StatusDone, 2, "")
+		if encoded {
+			os.WriteFile(mp4, []byte("MP4!"), 0o644)
+			e.db.SetEncode(ctx, id, model.Encode{Status: model.EncodeDone, Path: mp4, Size: 4, EncodedAt: t0})
+		}
+		return id, ts, mp4
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	// エンコード済み: TS だけ消すと MP4 と一覧の行は残る
+	id, ts, mp4 := newRec("a", true)
+	var recs []struct {
+		ID        int64 `json:"id"`
+		MP4Exists bool  `json:"mp4_exists"`
+		Encode    struct {
+			Status string `json:"status"`
+			Size   int64  `json:"size"`
+		} `json:"encode"`
+	}
+	e.do(t, "GET", "/api/recordings", "", &recs)
+	if len(recs) != 1 || !recs[0].MP4Exists || recs[0].Encode.Status != "done" || recs[0].Encode.Size != 4 {
+		t.Errorf("recordings = %+v", recs)
+	}
+	resp, err := http.Get(e.srv.URL + "/api/recordings/" + itoa(id) + "/mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "MP4!" || resp.Header.Get("Content-Type") != "video/mp4" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") {
+		t.Errorf("mp4 = %q %v", body, resp.Header)
+	}
+	if r := e.do(t, "DELETE", "/api/recordings/"+itoa(id), "", nil); r.StatusCode != 204 {
+		t.Fatalf("delete ts = %d", r.StatusCode)
+	}
+	if exists(ts) || !exists(mp4) {
+		t.Errorf("after delete ts: ts=%v mp4=%v", exists(ts), exists(mp4))
+	}
+	if _, err := e.db.GetRecording(ctx, id); err != nil {
+		t.Errorf("entry should remain: %v", err)
+	}
+	// 全部消すと行もなくなる
+	if r := e.do(t, "DELETE", "/api/recordings/"+itoa(id)+"?target=all", "", nil); r.StatusCode != 204 {
+		t.Fatalf("delete all = %d", r.StatusCode)
+	}
+	if exists(mp4) {
+		t.Error("mp4 not deleted")
+	}
+	if r := e.do(t, "GET", "/api/recordings/"+itoa(id)+"/mp4", "", nil); r.StatusCode != 404 {
+		t.Errorf("deleted entry = %d", r.StatusCode)
+	}
+
+	// 未エンコード: TS を消すと行も消える
+	id2, ts2, _ := newRec("b", false)
+	e.do(t, "DELETE", "/api/recordings/"+itoa(id2), "", nil)
+	if exists(ts2) {
+		t.Error("ts not deleted")
+	}
+	if _, err := e.db.GetRecording(ctx, id2); err == nil {
+		t.Error("entry should be gone")
+	}
+
+	// 録画中・エンコード中は消せない
+	id3, ts3, _ := newRec("c", false)
+	e.db.SetEncode(ctx, id3, model.Encode{Status: model.EncodeRunning})
+	if r := e.do(t, "DELETE", "/api/recordings/"+itoa(id3), "", nil); r.StatusCode != 409 || !exists(ts3) {
+		t.Errorf("delete while encoding = %d", r.StatusCode)
+	}
+	id4, _ := e.db.CreateRecording(ctx, model.Recording{ReservationID: res.ID, Path: filepath.Join(dir, "d.ts"), Device: "s0", StartedAt: t0})
+	if r := e.do(t, "DELETE", "/api/recordings/"+itoa(id4), "", nil); r.StatusCode != 409 {
+		t.Errorf("delete while recording = %d", r.StatusCode)
+	}
+	if r := e.do(t, "DELETE", "/api/recordings/"+itoa(id3)+"?target=x", "", nil); r.StatusCode != 400 {
+		t.Errorf("bad target = %d", r.StatusCode)
+	}
+	if r := e.do(t, "POST", "/api/recordings/"+itoa(id3)+"/encode", "", nil); r.StatusCode != 503 {
+		t.Errorf("encode without encoder = %d", r.StatusCode)
+	}
+}
+
+func TestBasePath(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d, err := db.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	static := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ui:"+r.URL.Path) })
+	s := &Server{DB: d, Log: log, Static: static, BasePath: "/videoserver"}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	c := srv.Client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	get := func(p string) (*http.Response, string) {
+		t.Helper()
+		res, err := c.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"/videoserver/", "ui:/"},
+		{"/videoserver/assets/x.js", "ui:/assets/x.js"},
+		{"/videoserver/api/channels", "[]"},
+	} {
+		res, body := get(tc.path)
+		if res.StatusCode != 200 || strings.TrimSpace(body) != tc.want {
+			t.Errorf("GET %s = %d %q, want %q", tc.path, res.StatusCode, body, tc.want)
+		}
+	}
+	for _, p := range []string{"/videoserver", "/"} {
+		res, _ := get(p)
+		if res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/videoserver/" {
+			t.Errorf("GET %s = %d Location=%q", p, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	for _, p := range []string{"/api/channels", "/videoserverx/", "/other"} {
+		if res, _ := get(p); res.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, res.StatusCode)
+		}
+	}
+}

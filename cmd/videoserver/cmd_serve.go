@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"videoserver/internal/api"
+	"videoserver/internal/encoder"
 	"videoserver/internal/epg"
 	"videoserver/internal/tuner"
 	"videoserver/web"
@@ -48,7 +49,12 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 	if static == nil {
 		a.log.Warn("web UI is not built; run `make web` (API only)")
 	}
-	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Log: a.log, Static: static}
+	enc := &encoder.Service{
+		DB: d, FFmpeg: a.cfg.Encode.FFmpegPath, Concurrency: a.cfg.Encode.Concurrency,
+		InputArgs: a.cfg.Encode.InputArgs, OutputArgs: a.cfg.Encode.OutputArgs, Dir: a.cfg.Paths.EncodeDir, Log: a.log,
+	}
+	apiServer := &api.Server{DB: d, Rec: rec, Tuners: tuners, EPG: daily, Enc: enc, Log: a.log, Static: static,
+		BasePath: a.cfg.Server.Base()}
 
 	ln, err := net.Listen("tcp", a.cfg.Server.Listen)
 	if err != nil {
@@ -89,6 +95,7 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 	defer stop()
 	wg.Go(func() { fail(rec.Run(runCtx)); stop() })
 	wg.Go(func() { fail(daily.Run(runCtx)); stop() })
+	wg.Go(func() { fail(enc.Run(runCtx)); stop() })
 	wg.Go(func() {
 		if err := httpServer.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			fail(err)
