@@ -26,6 +26,27 @@ bin/videoserver serve         # http://<このPC>:8080/ を開く
 
 チューナーのデバイスや保存先は `config.toml` で設定します。別の設定ファイルを使うときは `-config` で指定します。設定ファイル内の相対パス（`data/`・`recordings/`）は、設定ファイルのあるディレクトリが基準です。
 
+### このPC専用の設定（videoserver_conf.toml）
+
+リポジトリの `config.toml` を書き換えずに設定を変えたいときは、リポジトリの外に `videoserver_conf.toml` を置きます。`config.toml` を読んだあと、次のうち最初に見つかったファイルで上書きします。
+
+1. 環境変数 `VIDEOSERVER_CONF` に書いたパス（任意の場所。指定したのにファイルがなければエラー）
+2. `~/.config/videoserver/videoserver_conf.toml`
+3. `/etc/videoserver/videoserver_conf.toml`
+
+変えたい項目だけ書けば足ります。`[[tuners]]` のような配列は、書いた場合は丸ごと置き換わります。相対パスは `videoserver_conf.toml` のある場所が基準です。存在しない項目名を書くとエラーで止まるので、書き間違いに気づけます。
+
+```toml
+# ~/.config/videoserver/videoserver_conf.toml の例
+[paths]
+recording_dir = "/media/disk/video/ts"
+
+[server]
+listen = "127.0.0.1:8080"
+```
+
+読んだファイルは `serve` の起動時のログ（`msg=config files=...`）で確認できます。
+
 ## systemd で常駐させる
 
 ```sh

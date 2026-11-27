@@ -16,6 +16,9 @@ Type=simple
 User=@USER@
 WorkingDirectory=@DIR@
 ExecStart=@DIR@/bin/videoserver -config @DIR@/config.toml serve
+# このPC専用の設定は ~@USER@/.config/videoserver/videoserver_conf.toml に置けば読まれる。
+# 別の場所に置くなら:
+#Environment=VIDEOSERVER_CONF=/path/to/videoserver_conf.toml
 # 停止時は録画中の recpt1 に SIGTERM を送ってファイルを閉じてから終わる。
 # 録画が終了前に止まった予約は、次の起動時に続きを録る
 KillSignal=SIGTERM

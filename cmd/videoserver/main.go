@@ -18,6 +18,9 @@ import (
 
 const usage = `usage: videoserver [-config config.toml] [-v] <command> [args]
 
+設定は -config のファイルを読んだあと、次のうち最初に見つかったファイルで上書きする:
+  $VIDEOSERVER_CONF, ~/.config/videoserver/videoserver_conf.toml, /etc/videoserver/videoserver_conf.toml
+
 commands:
   scan [-type all|GR|BS] [-all] [-o file]     受信可能なチャンネルを探してDBに登録する
   channels                                    登録済みチャンネルの一覧
@@ -68,11 +71,21 @@ func main() {
 		fs.Usage()
 		os.Exit(2)
 	}
-	cfg, err := config.Load(*cfgPath)
+	var overlays []string
+	local, err := config.LocalPath()
 	if err != nil {
 		log.Error("load config", "err", err)
 		os.Exit(1)
 	}
+	if local != "" {
+		overlays = append(overlays, local)
+	}
+	cfg, err := config.Load(*cfgPath, overlays...)
+	if err != nil {
+		log.Error("load config", "err", err)
+		os.Exit(1)
+	}
+	log.Debug("config", "files", cfg.Sources)
 	a := &app{cfg: cfg, log: log}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -32,6 +32,9 @@ type Config struct {
 	Record  RecordConfig  `toml:"record"`
 	Server  ServerConfig  `toml:"server"`
 	Paths   PathsConfig   `toml:"paths"`
+
+	// Sources lists the files read, in order (not a setting).
+	Sources []string `toml:"-"`
 }
 
 type Recpt1Config struct {
@@ -119,28 +122,82 @@ func Default() Config {
 	}
 }
 
-// Load reads path on top of the defaults and validates the result.
-func Load(path string) (Config, error) {
+// LocalFileName is the machine-specific config file that, when found,
+// is read on top of the main config (see LocalPath).
+const LocalFileName = "videoserver_conf.toml"
+
+// LocalEnv names an environment variable holding the path of the local
+// config file. When it is set the file must exist.
+const LocalEnv = "VIDEOSERVER_CONF"
+
+// LocalPath finds the local config file. The first existing one of
+//
+//	$VIDEOSERVER_CONF
+//	$XDG_CONFIG_HOME/videoserver/videoserver_conf.toml (~/.config/...)
+//	/etc/videoserver/videoserver_conf.toml
+//
+// is returned; "" means there is none.
+func LocalPath() (string, error) {
+	if p := os.Getenv(LocalEnv); p != "" {
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("%s=%s: %w", LocalEnv, p, err)
+		}
+		return p, nil
+	}
+	var cands []string
+	if dir, err := os.UserConfigDir(); err == nil {
+		cands = append(cands, filepath.Join(dir, "videoserver", LocalFileName))
+	}
+	cands = append(cands, filepath.Join("/etc/videoserver", LocalFileName))
+	for _, p := range cands {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return "", nil
+}
+
+// Load reads path on top of the defaults, then each of overlays on top of
+// that, and validates the result. Settings in a later file win; arrays
+// such as [[tuners]] are replaced as a whole. Relative paths in [paths]
+// are relative to the directory of the file that sets them.
+func Load(path string, overlays ...string) (Config, error) {
 	cfg := Default()
+	for _, p := range append([]string{path}, overlays...) {
+		if err := cfg.decodeFile(p); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c *Config) decodeFile(path string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, err
+		return err
 	}
-	if err := toml.Unmarshal(b, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	md, err := toml.Decode(string(b), c)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if und := md.Undecoded(); len(und) > 0 {
+		return fmt.Errorf("%s: unknown setting %s", path, und[0])
 	}
 	// 相対パスは設定ファイルのあるディレクトリを基準にする（systemd などで
-	// 作業ディレクトリが違っても同じ場所を使うように）
+	// 作業ディレクトリが違っても同じ場所を使うように）。最初のファイルの
+	// 時点で既定値も含めて絶対パスになるので、後のファイルで相対のまま
+	// 残っているのはそのファイルで書かれたものだけ
 	base, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
-		return cfg, err
+		return err
 	}
-	for _, p := range []*string{&cfg.Paths.DataDir, &cfg.Paths.TmpDir, &cfg.Paths.RecordingDir} {
+	for _, p := range []*string{&c.Paths.DataDir, &c.Paths.TmpDir, &c.Paths.RecordingDir} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(base, *p)
 		}
 	}
-	return cfg, cfg.Validate()
+	c.Sources = append(c.Sources, path)
+	return nil
 }
 
 func (c Config) Validate() error {

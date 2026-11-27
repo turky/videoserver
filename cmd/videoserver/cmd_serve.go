@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,7 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 		a.log.Log(ctx, lvl, "recording disk", "free_gb", fmt.Sprintf("%.1f", float64(u.Free)/1e9),
 			"total_gb", fmt.Sprintf("%.1f", float64(u.Total)/1e9), "min_free_gb", a.cfg.Record.MinFreeGB)
 	}
+	a.log.Info("config", "files", strings.Join(a.cfg.Sources, ", "))
 	a.log.Info("serve started", "listen", ln.Addr().String(), "url", a.cfg.Server.LocalURL(),
 		"recording_dir", a.cfg.Paths.RecordingDir, "epg_daily_at", a.cfg.EPG.DailyAt)
 
