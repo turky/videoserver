@@ -1,0 +1,250 @@
+// Package search implements keyword search over EPG programs.
+//
+// Keywords match the title and description (and optionally the extended
+// description). Matching ignores full-width / half-width, upper / lower case
+// and hiragana / katakana differences. Titles carry ARIB symbols such as
+// 【字】【再】; they are extracted as tags for filtering.
+package search
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"videoserver/internal/model"
+)
+
+// TagInfo describes a known ARIB title symbol.
+type TagInfo struct {
+	Tag   string `json:"tag"`
+	Label string `json:"label"`
+}
+
+// Known lists the title symbols treated as tags, in display order.
+// Other bracketed words in titles (【連続テレビ小説】 etc.) are not tags.
+var Known = []TagInfo{
+	{"新", "新番組"}, {"終", "最終回"}, {"初", "初回"}, {"再", "再放送"}, {"生", "生放送"},
+	{"字", "字幕"}, {"解", "解説放送"}, {"手", "手話"}, {"二", "二か国語"}, {"多", "多重音声"},
+	{"吹", "吹替"}, {"映", "映画"}, {"S", "ステレオ"}, {"SS", "サラウンド"}, {"5.1", "5.1ch"},
+	{"デ", "データ放送"}, {"双", "双方向"}, {"無", "無料"}, {"無料", "無料"}, {"料", "有料"},
+	{"前", "前編"}, {"後", "後編"}, {"N", "ニュース"}, {"天", "天気"}, {"交", "交通"},
+	{"HV", "ハイビジョン"}, {"2K", "2K"}, {"4K", "4K"}, {"PG12", "PG12"}, {"R15+", "R15+"},
+}
+
+var known = func() map[string]bool {
+	m := map[string]bool{}
+	for _, t := range Known {
+		m[t.Tag] = true
+	}
+	return m
+}()
+
+// Tags returns the known symbols in a title (【字】, [字] or 【Ｓ】 → "字", "S"),
+// without duplicates, in title order.
+func Tags(title string) []string {
+	var out []string
+	for _, m := range brackets(title) {
+		if t := tagName(m.inner); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// PlainTitle removes the known tag symbols from a title.
+func PlainTitle(title string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range brackets(title) {
+		if tagName(m.inner) != "" {
+			b.WriteString(title[last:m.start])
+			last = m.end
+		}
+	}
+	b.WriteString(title[last:])
+	return strings.TrimSpace(b.String())
+}
+
+type bracket struct {
+	start, end int // byte offsets of the whole 【...】
+	inner      string
+}
+
+func brackets(s string) []bracket {
+	var out []bracket
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		var closeRune rune
+		switch r {
+		case '【':
+			closeRune = '】'
+		case '[':
+			closeRune = ']'
+		case '［':
+			closeRune = '］'
+		}
+		if closeRune != 0 {
+			if j := strings.IndexRune(s[i+n:], closeRune); j >= 0 && j <= 16 {
+				end := i + n + j + utf8.RuneLen(closeRune)
+				out = append(out, bracket{start: i, end: end, inner: s[i+n : i+n+j]})
+				i = end
+				continue
+			}
+		}
+		i += n
+	}
+	return out
+}
+
+func tagName(inner string) string {
+	t := width(inner)
+	if t == "R-15" || t == "R15" {
+		t = "R15+"
+	}
+	if known[t] {
+		return t
+	}
+	return ""
+}
+
+// width folds full-width ASCII to half-width (Ｓ → S, ５．１ → 5.1).
+func width(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E:
+			return r - 0xFEE0
+		case r == 0x3000:
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// Fold normalizes text for matching: full-width ASCII → half-width,
+// lower case, hiragana → katakana, and wave dashes / long marks unified.
+func Fold(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E:
+			r -= 0xFEE0
+		case r == 0x3000:
+			return ' '
+		case r >= 0x3041 && r <= 0x3096: // ぁ..ゖ → ァ..ヶ
+			return r + 0x60
+		case r == '〜' || r == '～':
+			return '~'
+		case r == '－' || r == '−' || r == '‐' || r == '–' || r == '—':
+			return '-'
+		}
+		return unicode.ToLower(r)
+	}, s)
+}
+
+// Query is a parsed keyword query.
+type Query struct {
+	Include []string // all must match (folded)
+	Exclude []string // none may match (folded)
+}
+
+// Parse splits a query on spaces. "-word" excludes; "two words" in double
+// quotes is one term.
+func Parse(q string) Query {
+	var out Query
+	for _, t := range splitTerms(q) {
+		neg := false
+		if strings.HasPrefix(t, "-") && len(t) > 1 {
+			neg, t = true, t[1:]
+		}
+		t = strings.Trim(t, `"`)
+		if t = Fold(strings.TrimSpace(t)); t == "" {
+			continue
+		}
+		if neg {
+			out.Exclude = append(out.Exclude, t)
+		} else {
+			out.Include = append(out.Include, t)
+		}
+	}
+	return out
+}
+
+func splitTerms(q string) []string {
+	q = strings.ReplaceAll(q, "　", " ")
+	q = strings.ReplaceAll(q, "＂", `"`)
+	q = strings.ReplaceAll(q, "－", "-")
+	var out []string
+	var cur strings.Builder
+	quoted := false
+	for _, r := range q {
+		switch {
+		case r == '"':
+			quoted = !quoted
+			cur.WriteRune(r)
+		case r == ' ' && !quoted:
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// Empty reports whether the query has no terms.
+func (q Query) Empty() bool { return len(q.Include) == 0 && len(q.Exclude) == 0 }
+
+// Match reports whether the program text matches the query.
+func (q Query) Match(p model.Program, extended bool) bool {
+	if q.Empty() {
+		return true
+	}
+	text := Fold(Text(p, extended))
+	for _, t := range q.Include {
+		if !strings.Contains(text, t) {
+			return false
+		}
+	}
+	for _, t := range q.Exclude {
+		if strings.Contains(text, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// Text is the searchable text of a program.
+func Text(p model.Program, extended bool) string {
+	var b strings.Builder
+	b.WriteString(p.Title)
+	b.WriteByte('\n')
+	b.WriteString(p.Detail)
+	if extended {
+		for _, e := range p.Extended {
+			b.WriteByte('\n')
+			b.WriteString(e.Description)
+			b.WriteByte('\n')
+			b.WriteString(e.Item)
+		}
+	}
+	return b.String()
+}
+
+// Genres returns the distinct large genre names of a program.
+func Genres(p model.Program) []string {
+	var out []string
+	for _, c := range p.Categories {
+		if c.Large != "" && !slices.Contains(out, c.Large) {
+			out = append(out, c.Large)
+		}
+	}
+	if len(out) == 0 && p.Genre != "" {
+		out = append(out, p.Genre)
+	}
+	return out
+}

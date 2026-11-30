@@ -503,3 +503,78 @@ func TestBasePath(t *testing.T) {
 		}
 	}
 }
+
+func TestSearch(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	// t0 + 3h に、タグ付きの番組を足す
+	start := t0.Add(3 * time.Hour)
+	e.db.UpsertPrograms(ctx, []model.Program{
+		{ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 20}, Start: start, End: start.Add(time.Hour),
+			Title: "ドラマ　ほんまもん（２５）【解】【字】【再】", Detail: "料理の世界に挑む",
+			Categories: []model.Category{{Large: "ドラマ", Middle: "国内ドラマ"}}, Genre: "ドラマ"},
+		{ProgramKey: model.ProgramKey{NetworkID: 32737, ServiceID: 1040, EventID: 21}, Start: start, End: start.Add(time.Hour),
+			Title: "料理番組【字】", Detail: "簡単レシピ",
+			Categories: []model.Category{{Large: "趣味／教育", Middle: "料理"}}, Genre: "趣味／教育"},
+	}, t0.Add(-time.Hour))
+
+	type res struct {
+		Programs []struct {
+			Title       string   `json:"title"`
+			PlainTitle  string   `json:"plain_title"`
+			Tags        []string `json:"tags"`
+			ChannelName string   `json:"channel_name"`
+		} `json:"programs"`
+		Total int `json:"total"`
+		Tags  []struct {
+			Value string `json:"value"`
+			Count int    `json:"count"`
+		} `json:"tags"`
+		Genres []struct {
+			Value string `json:"value"`
+			Count int    `json:"count"`
+		} `json:"genres"`
+	}
+	get := func(q string) res {
+		t.Helper()
+		var out res
+		if res := e.do(t, "GET", "/api/search?"+q, "", &out); res.StatusCode != 200 {
+			t.Fatalf("search %s: %d", q, res.StatusCode)
+		}
+		return out
+	}
+	// 概要（detail）にもヒットする: 「料理」はタイトルと概要の両方
+	if r := get("q=料理"); r.Total != 2 {
+		t.Errorf("q=料理 total = %d", r.Total)
+	}
+	if r := get("q=料理+-レシピ"); r.Total != 1 || r.Programs[0].PlainTitle != "ドラマ　ほんまもん（２５）" {
+		t.Errorf("exclude: %+v", r)
+	}
+	// タグで絞り込む（AND）
+	r := get("q=料理&tags=字,再")
+	if r.Total != 1 || r.Programs[0].ChannelName != "NHK総合" || len(r.Programs[0].Tags) != 3 {
+		t.Errorf("tags: %+v", r)
+	}
+	// タグの件数はタグ以外の条件で数える
+	tc := map[string]int{}
+	for _, f := range r.Tags {
+		tc[f.Value] = f.Count
+	}
+	if tc["字"] != 2 || tc["再"] != 1 || tc["解"] != 1 {
+		t.Errorf("tag facets = %v", r.Tags)
+	}
+	if r := get("genre=趣味／教育&q=料理"); r.Total != 1 || r.Programs[0].Title != "料理番組【字】" {
+		t.Errorf("genre: %+v", r)
+	}
+	// 種別
+	if r := get("type=BS&q=料理"); r.Total != 0 {
+		t.Errorf("type=BS: %+v", r)
+	}
+	// 終わった番組は出ない（now = t0-2h なので 48 時間前の「過去」は対象外）
+	if r := get("q=過去"); r.Total != 0 {
+		t.Errorf("past program found: %+v", r)
+	}
+	if res := e.do(t, "GET", "/api/search?type=XX", "", nil); res.StatusCode != 400 {
+		t.Errorf("bad type: %d", res.StatusCode)
+	}
+}

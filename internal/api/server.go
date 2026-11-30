@@ -50,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/channels/{id}", s.patchChannel)
 	mux.HandleFunc("PUT /api/channels/order", s.putChannelOrder)
 	mux.HandleFunc("GET /api/programs", s.listPrograms)
+	mux.HandleFunc("GET /api/search", s.searchPrograms)
 	mux.HandleFunc("GET /api/programs/{nid}/{sid}/{eid}", s.getProgram)
 	mux.HandleFunc("GET /api/reservations", s.listReservations)
 	mux.HandleFunc("POST /api/reservations", s.createReservation)

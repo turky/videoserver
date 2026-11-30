@@ -3,17 +3,20 @@ import { api, type MenuLink } from "./api";
 import { Guide } from "./Guide";
 import { Recordings } from "./Recordings";
 import { Reservations } from "./Reservations";
+import { Search } from "./Search";
 import { Status } from "./Status";
 import { fmtSize, usePolling } from "./util";
 
 const PAGES = [
   { id: "guide", label: "番組表", el: <Guide /> },
+  { id: "search", label: "検索", el: <Search /> },
   { id: "reservations", label: "予約", el: <Reservations /> },
   { id: "recordings", label: "録画", el: <Recordings /> },
   { id: "status", label: "設定・状態", el: <Status /> },
 ];
 
-const current = () => location.hash.replace(/^#\/?/, "") || "guide";
+// "#/search?q=..." のように、ページ名のあとに条件を付けられる
+const current = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "guide";
 
 export function App() {
   const [page, setPage] = useState(current);

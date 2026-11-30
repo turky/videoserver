@@ -34,6 +34,37 @@ export interface ProgramSummary extends ProgramKey {
   reservation: ReservationRef | null;
 }
 
+export interface SearchResult extends ProgramSummary {
+  plain_title: string;
+  detail: string;
+  tags: string[];
+  genres: string[];
+  type: BroadcastType;
+  channel_name: string;
+}
+
+export interface Facet {
+  value: string;
+  label?: string;
+  count: number;
+}
+
+export interface SearchParams {
+  q: string;
+  tags: string[];
+  genre: string;
+  type: BroadcastType | "";
+  ext: boolean;
+}
+
+export interface SearchResponse {
+  programs: SearchResult[];
+  total: number;
+  limit: number;
+  tags: Facet[];
+  genres: Facet[];
+}
+
 export interface Guide {
   from: string;
   to: string;
@@ -180,6 +211,15 @@ export const api = {
   setChannelEnabled: (id: number, enabled: boolean) => request<void>("PATCH", `api/channels/${id}`, { enabled }),
   setChannelOrder: (ids: number[]) => request<void>("PUT", "api/channels/order", { ids }),
   system: () => request<SystemStatus>("GET", "api/system"),
+  search: (p: SearchParams) => {
+    const q = new URLSearchParams();
+    if (p.q) q.set("q", p.q);
+    if (p.tags.length) q.set("tags", p.tags.join(","));
+    if (p.genre) q.set("genre", p.genre);
+    if (p.type) q.set("type", p.type);
+    if (p.ext) q.set("ext", "1");
+    return request<SearchResponse>("GET", `api/search?${q}`);
+  },
   ui: () => request<{ links: MenuLink[] }>("GET", "api/ui"),
   tuners: () => request<TunerStatus[]>("GET", "api/tuners"),
   epg: () => request<EpgStatus>("GET", "api/epg"),

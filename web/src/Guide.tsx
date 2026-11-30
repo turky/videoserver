@@ -8,7 +8,7 @@ const DAYS = 8;
 const TYPES: BroadcastType[] = ["GR", "BS"];
 const TYPE_LABEL: Record<BroadcastType, string> = { GR: "地デジ", BS: "BS", CS: "CS" };
 
-const GENRE_CLASS: Record<string, string> = {
+export const GENRE_CLASS: Record<string, string> = {
   "ニュース／報道": "g-news",
   スポーツ: "g-sports",
   "情報／ワイドショー": "g-info",
