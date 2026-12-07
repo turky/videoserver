@@ -4,6 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>videoserver</title>
+    <script>
+      // JS を読み込めなかったとき（通信エラーなど）に、白い画面のままにしない
+      (function () {
+        function show(msg) {
+          var r = document.getElementById("root");
+          if (!r || r.hasChildNodes()) return;
+          r.innerHTML =
+            '<p style="padding:2rem;font-family:sans-serif">画面を読み込めませんでした。' +
+            msg +
+            ' <button onclick="location.reload()">再読み込み</button></p>';
+        }
+        addEventListener(
+          "error",
+          function (e) {
+            var t = e.target;
+            if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) show("（" + (t.src || t.href) + "）");
+          },
+          true,
+        );
+        addEventListener("load", function () {
+          setTimeout(function () {
+            show("");
+          }, 10000);
+        });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

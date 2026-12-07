@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type MenuLink } from "./api";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./Guide";
 import { Recordings } from "./Recordings";
 import { Reservations } from "./Reservations";
@@ -60,7 +61,9 @@ export function App() {
           )}
         </div>
       </header>
-      <main>{p.el}</main>
+      <main>
+        <ErrorBoundary key={p.id}>{p.el}</ErrorBoundary>
+      </main>
     </div>
   );
 }

@@ -491,6 +491,9 @@ func TestBasePath(t *testing.T) {
 			t.Errorf("GET %s = %d %q, want %q", tc.path, res.StatusCode, body, tc.want)
 		}
 	}
+	if res, _ := get("/videoserver/api/ui"); res.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("api Cache-Control = %q", res.Header.Get("Cache-Control"))
+	}
 	for _, p := range []string{"/videoserver", "/"} {
 		res, _ := get(p)
 		if res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/videoserver/" {
