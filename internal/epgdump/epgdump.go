@@ -87,11 +87,51 @@ type Audio struct {
 
 // Parse decodes epgdump JSON output.
 func Parse(r io.Reader) ([]Channel, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("epgdump: %w", err)
+	}
 	var chs []Channel
-	if err := json.NewDecoder(r).Decode(&chs); err != nil {
+	if err := json.Unmarshal(repairJSON(b), &chs); err != nil {
 		return nil, fmt.Errorf("epgdump: decode json: %w", err)
 	}
 	return chs, nil
+}
+
+// repairJSON fixes the strings epgdump writes without proper escaping.
+// epgdump only turns " into \" in program text and copies everything else
+// as is, so a backslash in a title or description (e.g. "\e") or a control
+// character makes the whole output invalid JSON. Inside strings, a
+// backslash that is not followed by " is therefore literal text and is
+// doubled, and control characters are written as \u00XX.
+func repairJSON(b []byte) []byte {
+	out := make([]byte, 0, len(b)+64)
+	inStr := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case !inStr:
+			if c == '"' {
+				inStr = true
+			}
+			out = append(out, c)
+		case c == '\\':
+			if i+1 < len(b) && b[i+1] == '"' {
+				out = append(out, '\\', '"')
+				i++
+			} else {
+				out = append(out, '\\', '\\')
+			}
+		case c == '"':
+			inStr = false
+			out = append(out, c)
+		case c < 0x20:
+			out = fmt.Appendf(out, `\u%04x`, c)
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 type Runner struct {

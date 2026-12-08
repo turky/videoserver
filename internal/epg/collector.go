@@ -69,6 +69,15 @@ type capture struct {
 // Run captures every channel of the given types (all when empty), stores
 // the programs, and records the run in epg_jobs.
 func (c *Collector) Run(ctx context.Context, types ...config.BroadcastType) (Result, error) {
+	return c.job(ctx, types, nil)
+}
+
+// Retry captures only the given channels (Result.Failed of an earlier run).
+func (c *Collector) Retry(ctx context.Context, channels []string) (Result, error) {
+	return c.job(ctx, nil, channels)
+}
+
+func (c *Collector) job(ctx context.Context, types []config.BroadcastType, only []string) (Result, error) {
 	if len(types) == 0 {
 		types = []config.BroadcastType{config.GR, config.BS}
 	}
@@ -77,7 +86,7 @@ func (c *Collector) Run(ctx context.Context, types ...config.BroadcastType) (Res
 	if err != nil {
 		return Result{}, err
 	}
-	res, runErr := c.run(ctx, now, types)
+	res, runErr := c.run(ctx, now, types, only)
 	res.Elapsed = c.now().Sub(now)
 
 	status := "done"
@@ -85,7 +94,8 @@ func (c *Collector) Run(ctx context.Context, types ...config.BroadcastType) (Res
 	if runErr != nil {
 		// 一部の局だけ失敗した場合は "partial"（翌日の取得まで待てばよい）
 		status = "failed"
-		if len(res.Failed) > 0 && res.Captures > 0 {
+		// 再試行（only）は一部の局だけなので、失敗しても全体としては partial
+		if len(res.Failed) > 0 && (res.Captures > 0 || only != nil) {
 			status = "partial"
 		}
 		detail += "\n" + runErr.Error()
@@ -97,10 +107,16 @@ func (c *Collector) Run(ctx context.Context, types ...config.BroadcastType) (Res
 	return res, runErr
 }
 
-func (c *Collector) run(ctx context.Context, seenAt time.Time, types []config.BroadcastType) (Result, error) {
+func (c *Collector) run(ctx context.Context, seenAt time.Time, types []config.BroadcastType, only []string) (Result, error) {
 	caps, err := c.plan(ctx, types)
 	if err != nil {
 		return Result{}, err
+	}
+	if only != nil {
+		caps = slices.DeleteFunc(caps, func(cp capture) bool { return !slices.Contains(only, cp.channel) })
+		if len(caps) == 0 {
+			return Result{}, errors.New("epg: none of the channels to retry is enabled")
+		}
 	}
 	if err := os.MkdirAll(c.Cfg.Paths.TmpDir, 0o755); err != nil {
 		return Result{}, err
