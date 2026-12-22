@@ -4,6 +4,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./Guide";
 import { Recordings } from "./Recordings";
 import { Reservations } from "./Reservations";
+import { Rules } from "./Rules";
 import { Search } from "./Search";
 import { Status } from "./Status";
 import { fmtSize, usePolling } from "./util";
@@ -12,6 +13,7 @@ const PAGES = [
   { id: "guide", label: "番組表", el: <Guide /> },
   { id: "search", label: "検索", el: <Search /> },
   { id: "reservations", label: "予約", el: <Reservations /> },
+  { id: "rules", label: "キーワード録画", el: <Rules /> },
   { id: "recordings", label: "録画", el: <Recordings /> },
   { id: "status", label: "設定・状態", el: <Status /> },
 ];

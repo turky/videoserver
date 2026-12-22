@@ -96,6 +96,24 @@ type Reservation struct {
 	Status    ReservationStatus    `json:"status"`
 	Note      string               `json:"note"`
 	CreatedAt time.Time            `json:"created_at"`
+	// RuleID is the keyword rule that created the reservation (0 = manual).
+	RuleID int64 `json:"rule_id,omitempty"`
+}
+
+// KeywordRule reserves every upcoming program matching its condition
+// (the same condition as the program search).
+type KeywordRule struct {
+	ID       int64                `json:"id"`
+	Name     string               `json:"name"`
+	Keyword  string               `json:"keyword"`
+	Tags     []string             `json:"tags"`
+	Genre    string               `json:"genre"`
+	Type     config.BroadcastType `json:"type"` // "" = all
+	Extended bool                 `json:"extended"`
+	Enabled  bool                 `json:"enabled"`
+	// CreatedAt / UpdatedAt are set by the database.
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Recording struct {

@@ -81,6 +81,7 @@ type reservationRef struct {
 	ID       int64                   `json:"id"`
 	Status   model.ReservationStatus `json:"status"`
 	Conflict bool                    `json:"conflict"`
+	RuleID   int64                   `json:"rule_id,omitempty"` // キーワード録画による予約
 }
 
 type programSummary struct {
@@ -184,7 +185,7 @@ func (s *Server) activeReservations(r *http.Request, from, to time.Time) (map[mo
 		if err != nil {
 			return nil, err
 		}
-		out[res.ProgramKey] = &reservationRef{ID: res.ID, Status: res.Status, Conflict: len(conflicts) > 0}
+		out[res.ProgramKey] = &reservationRef{ID: res.ID, Status: res.Status, Conflict: len(conflicts) > 0, RuleID: res.RuleID}
 	}
 	return out, nil
 }
@@ -230,6 +231,7 @@ func (s *Server) getProgram(w http.ResponseWriter, r *http.Request) {
 type reservationView struct {
 	model.Reservation
 	ChannelName string              `json:"channel_name"`
+	RuleName    string              `json:"rule_name,omitempty"`
 	Conflicts   []model.Reservation `json:"conflicts"`
 }
 
@@ -278,6 +280,11 @@ func (s *Server) listReservations(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	rules, err := s.ruleNames(r)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	out := make([]reservationView, 0, len(rs))
 	for _, res := range rs {
 		v, err := s.view(r, res, names)
@@ -285,6 +292,7 @@ func (s *Server) listReservations(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, r, err)
 			return
 		}
+		v.RuleName = rules[res.RuleID]
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)

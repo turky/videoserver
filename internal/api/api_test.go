@@ -581,3 +581,86 @@ func TestSearch(t *testing.T) {
 		t.Errorf("bad type: %d", res.StatusCode)
 	}
 }
+
+func TestKeywordRules(t *testing.T) {
+	e := setup(t)
+	type ruleResp struct {
+		Rule struct {
+			ID      int64    `json:"id"`
+			Name    string   `json:"name"`
+			Tags    []string `json:"tags"`
+			Enabled bool     `json:"enabled"`
+		} `json:"rule"`
+		Result struct {
+			Added   int `json:"added"`
+			Removed int `json:"removed"`
+		} `json:"result"`
+	}
+	// 条件のないルールは作れない（除外だけも不可）
+	for _, body := range []string{`{}`, `{"keyword":"-ニュース"}`, `{"keyword":"x","type":"XX"}`} {
+		if res := e.do(t, "POST", "/api/rules", body, nil); res.StatusCode != 400 {
+			t.Errorf("POST %s: %d", body, res.StatusCode)
+		}
+	}
+	var created ruleResp
+	if res := e.do(t, "POST", "/api/rules", `{"keyword":"番組","type":"GR"}`, &created); res.StatusCode != 201 {
+		t.Fatalf("create: %d", res.StatusCode)
+	}
+	// Eテレ番組・日テレ番組（BS番組は種別が違う）。名前はキーワードから
+	if created.Result.Added != 2 || created.Rule.Name != "番組" || !created.Rule.Enabled || created.Rule.Tags == nil {
+		t.Errorf("created = %+v", created)
+	}
+
+	var rules []struct {
+		ID       int64 `json:"id"`
+		Reserved int   `json:"reserved"`
+		Next     *struct {
+			Title       string `json:"title"`
+			ChannelName string `json:"channel_name"`
+		} `json:"next"`
+	}
+	e.do(t, "GET", "/api/rules", "", &rules)
+	if len(rules) != 1 || rules[0].Reserved != 2 || rules[0].Next == nil || rules[0].Next.Title != "Eテレ番組" {
+		t.Errorf("rules = %+v", rules)
+	}
+
+	// 予約一覧と番組表にルールが出る
+	var rs []struct {
+		Title    string `json:"title"`
+		RuleID   int64  `json:"rule_id"`
+		RuleName string `json:"rule_name"`
+	}
+	e.do(t, "GET", "/api/reservations", "", &rs)
+	if len(rs) != 2 || rs[0].RuleName != "番組" || rs[0].RuleID != created.Rule.ID {
+		t.Errorf("reservations = %+v", rs)
+	}
+
+	// 変更: 日テレだけにする → Eテレの予約が消える
+	id := itoa(created.Rule.ID)
+	var updated ruleResp
+	if res := e.do(t, "PUT", "/api/rules/"+id, `{"name":"日テレ","keyword":"日テレ","enabled":true}`, &updated); res.StatusCode != 200 {
+		t.Fatalf("update: %d", res.StatusCode)
+	}
+	if updated.Result.Removed != 1 || updated.Result.Added != 0 || updated.Rule.Name != "日テレ" {
+		t.Errorf("updated = %+v", updated)
+	}
+	if res := e.do(t, "PUT", "/api/rules/999", `{"keyword":"x"}`, nil); res.StatusCode != 404 {
+		t.Errorf("update missing: %d", res.StatusCode)
+	}
+
+	var del struct {
+		Result struct {
+			Removed int `json:"removed"`
+		} `json:"result"`
+	}
+	if res := e.do(t, "DELETE", "/api/rules/"+id, "", &del); res.StatusCode != 200 || del.Result.Removed != 1 {
+		t.Errorf("delete: %d %+v", res.StatusCode, del)
+	}
+	if res := e.do(t, "DELETE", "/api/rules/"+id, "", nil); res.StatusCode != 404 {
+		t.Errorf("delete again: %d", res.StatusCode)
+	}
+	e.do(t, "GET", "/api/reservations", "", &rs)
+	if len(rs) != 0 {
+		t.Errorf("reservations left = %+v", rs)
+	}
+}

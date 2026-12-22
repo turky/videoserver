@@ -61,6 +61,12 @@ func (a *app) runEPG(ctx context.Context, args []string) error {
 	for _, r := range changed {
 		a.log.Info("reservation time changed", "id", r.ID, "title", r.Title, "start", r.Start.Format("01/02 15:04"), "end", r.End.Format("15:04"))
 	}
+	// キーワード録画（serve が動いていれば次のポーリングで録画が始まる）
+	rres, err := a.newRecorder(d, tuner.NewManager(a.cfg.Tuners)).ApplyRules(ctx)
+	if err != nil {
+		return err
+	}
+	a.log.Info("keyword rules applied", "added", rres.Added, "removed", rres.Removed)
 
 	// 局ごとに何日先まで番組表が取れたか
 	cov, err := d.ProgramCoverage(ctx)
