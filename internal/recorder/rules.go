@@ -24,39 +24,6 @@ type RuleResult struct {
 	Skipped int `json:"skipped"`
 }
 
-// countsAsHad reports whether a reservation in this status means the
-// episode is (or will be) recorded. Cancelled and failed ones do not:
-// their rebroadcast may be reserved.
-func countsAsHad(s model.ReservationStatus) bool {
-	return s == model.StatusScheduled || s == model.StatusRecording || s == model.StatusDone
-}
-
-type airing struct {
-	ep    search.Episode
-	key   model.ProgramKey
-	start time.Time
-}
-
-// episodes indexes airings by title for the rebroadcast check.
-type episodes map[string][]airing
-
-func (e *episodes) add(ep search.Episode, key model.ProgramKey, start time.Time) {
-	if *e == nil {
-		*e = episodes{}
-	}
-	(*e)[ep.Title] = append((*e)[ep.Title], airing{ep, key, start})
-}
-
-// has reports whether another airing of the same episode starts no later than start.
-func (e episodes) has(ep search.Episode, key model.ProgramKey, start time.Time) bool {
-	for _, a := range e[ep.Title] {
-		if a.key != key && !a.start.After(start) && a.ep.Same(ep) {
-			return true
-		}
-	}
-	return false
-}
-
 // ApplyRules brings the reservations of keyword rules up to date with the
 // current EPG:
 //
@@ -134,32 +101,32 @@ func (s *Service) ApplyRules(ctx context.Context) (RuleResult, error) {
 			r.Start.Before(now.Add(RuleLookahead))
 	}
 	byEvent := map[model.ProgramKey]model.Reservation{}
-	var prior episodes // 予約・録画済みの回（この実行で変わらないもの）
+	var prior search.Airings // 予約・録画済みの回（この実行で変わらないもの）
 	for _, r := range all {
-		if cur, ok := byEvent[r.ProgramKey]; !ok || (!countsAsHad(cur.Status) && countsAsHad(r.Status)) {
+		if cur, ok := byEvent[r.ProgramKey]; !ok || (!cur.Status.Gets() && r.Status.Gets()) {
 			byEvent[r.ProgramKey] = r
 		}
-		if countsAsHad(r.Status) && !withdrawable(r) {
-			prior.add(search.EpisodeOf(r.Title, r.Detail), r.ProgramKey, r.Start)
+		if r.Status.Gets() && !withdrawable(r) {
+			prior.Add(search.ReservationAiring(r))
 		}
 	}
 
 	wanted := map[model.ProgramKey]bool{}
-	var accepted episodes
+	var accepted search.Airings
 	var add []want
 	for _, w := range order {
-		ep := search.EpisodeOf(w.p.Title, w.p.Detail)
-		if w.rule.SkipDuplicates && (prior.has(ep, w.p.ProgramKey, w.p.Start) || accepted.has(ep, w.p.ProgramKey, w.p.Start)) {
+		a := search.ProgramAiring(w.p)
+		if w.rule.SkipDuplicates && (prior.Has(a) || accepted.Has(a)) {
 			res.Skipped++
 			continue
 		}
 		r, exists := byEvent[w.p.ProgramKey]
-		if exists && !countsAsHad(r.Status) {
+		if exists && !r.Status.Gets() {
 			// 取り消した・失敗した番組はまた予約しない。再放送の判定にも数えない
 			continue
 		}
 		wanted[w.p.ProgramKey] = true
-		accepted.add(ep, w.p.ProgramKey, w.p.Start)
+		accepted.Add(a)
 		if !exists {
 			add = append(add, w)
 		}

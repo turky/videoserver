@@ -86,6 +86,11 @@ const (
 // Active reports whether the reservation still occupies (or will occupy) a tuner.
 func (s ReservationStatus) Active() bool { return s == StatusScheduled || s == StatusRecording }
 
+// Gets reports whether the program is (or will be) recorded: scheduled,
+// recording or done. A cancelled or failed one does not, so its
+// rebroadcast may still be reserved.
+func (s ReservationStatus) Gets() bool { return s.Active() || s == StatusDone }
+
 type Reservation struct {
 	ID int64 `json:"id"`
 	ProgramKey

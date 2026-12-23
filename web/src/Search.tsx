@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { api, searchHash, type BroadcastType, type ProgramKey, type RuleInput, type SearchParams, type SearchResponse } from "./api";
+import {
+  api,
+  searchHash,
+  type BroadcastType,
+  type ProgramKey,
+  type RuleInput,
+  type SearchParams,
+  type SearchResponse,
+  type SearchResult,
+} from "./api";
 import { GENRE_CLASS } from "./Guide";
 import { ProgramDialog } from "./ProgramDialog";
-import { fmtRange, STATUS_LABEL } from "./util";
+import { fmtDateTime, fmtRange, STATUS_LABEL } from "./util";
 
 const TYPES: { value: BroadcastType | ""; label: string }[] = [
   { value: "", label: "すべて" },
@@ -37,6 +46,16 @@ const ruleInput = (p: SearchParams, r: RuleSettings): RuleInput => ({
 });
 
 const skippedNote = (n: number) => (n > 0 ? `、再放送 ${n} 件は除外` : "");
+
+const REBROADCAST_STATUS: Record<string, string> = {
+  "": "この前の放送",
+  scheduled: "予約中",
+  recording: "録画中",
+  done: "録画済み",
+};
+
+const rebroadcastTitle = (r: NonNullable<SearchResult["rebroadcast_of"]>) =>
+  `${fmtDateTime(new Date(r.start))} ${r.channel_name} の放送（${REBROADCAST_STATUS[r.status] ?? r.status}）と同じ回です`;
 
 export function Search() {
   const [params, setParams] = useState<SearchParams>(readHash);
@@ -78,7 +97,7 @@ export function Search() {
     history.replaceState(null, "", searchHash(params, ruleId));
     let stale = false;
     setLoading(true);
-    api.search(params).then(
+    api.search({ ...params, dup: true }).then(
       (r) => {
         if (stale) return;
         setRes(r);
@@ -95,6 +114,9 @@ export function Search() {
       stale = true;
     };
   }, [params, reloadKey, ruleId]);
+
+  // キーワード録画の編集中で重複を避けるなら、再放送は予約されない行として薄く出す
+  const skipping = ruleId !== undefined && rule?.skip_duplicates === true;
 
   useEffect(() => inputRef.current?.focus(), []);
 
@@ -286,7 +308,11 @@ export function Search() {
                 </thead>
                 <tbody>
                   {res.programs.map((p) => (
-                    <tr key={`${p.network_id}-${p.service_id}-${p.event_id}`} className="clickable" onClick={() => setSelected(p)}>
+                    <tr
+                      key={`${p.network_id}-${p.service_id}-${p.event_id}`}
+                      className={`clickable${skipping && p.rebroadcast_of && !p.reservation ? " skipped" : ""}`}
+                      onClick={() => setSelected(p)}
+                    >
                       <td className="nowrap">{fmtRange(p.start, p.end)}</td>
                       <td className="nowrap">{p.channel_name}</td>
                       <td>
@@ -306,6 +332,11 @@ export function Search() {
                           <span className={`status s-${p.reservation.status}`}>
                             {p.reservation.conflict ? "競合" : STATUS_LABEL[p.reservation.status]}
                             {p.reservation.rule_id ? <span className="auto" title="キーワード録画による予約">自動</span> : null}
+                          </span>
+                        )}
+                        {p.rebroadcast_of && (
+                          <span className="rebroadcast" title={rebroadcastTitle(p.rebroadcast_of)}>
+                            再放送
                           </span>
                         )}
                       </td>

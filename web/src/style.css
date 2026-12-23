@@ -778,3 +778,16 @@ table.list tr.disabled td {
   border: 1px solid currentColor;
   border-radius: 3px;
 }
+.rebroadcast {
+  display: inline-block;
+  font-size: 0.75rem;
+  margin-left: 0.3rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  cursor: help;
+}
+table.list tr.skipped td {
+  opacity: 0.55;
+}

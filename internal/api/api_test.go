@@ -665,3 +665,58 @@ func TestKeywordRules(t *testing.T) {
 		t.Errorf("reservations left = %+v", rs)
 	}
 }
+
+func TestSearchRebroadcasts(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	h := time.Hour
+	prog := func(sid, eid int, start time.Time, title, detail string) model.Program {
+		return model.Program{ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: sid, EventID: eid},
+			Start: start, End: start.Add(30 * time.Minute), Title: title, Detail: detail}
+	}
+	e.db.UpsertPrograms(ctx, []model.Program{
+		prog(1024, 31, t0.Add(3*h), "忍たま「第二の段」【字】", "二"),
+		prog(1032, 32, t0.Add(27*h), "忍たま「第二の段」【再】", "二"), // 31 の再放送
+		prog(1032, 33, t0.Add(28*h), "忍たま「第一の段」【再】", "一"), // 録画済みの回
+		prog(1032, 34, t0.Add(29*h), "忍たま「第三の段」【字】", "三"), // 初回
+		prog(1024, 35, t0.Add(30*h), "忍たま「第四の段」", "四"),    // 初回は取り消し済み
+		prog(1024, 36, t0.Add(31*h), "忍たま「第四の段」【再】", "四"), // → 予約対象
+	}, t0.Add(-h))
+	done, _ := e.db.CreateReservation(ctx, model.Reservation{
+		ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 99}, Type: config.GR,
+		Title: "忍たま「第一の段」", Detail: "一", Start: t0.Add(-72 * h), End: t0.Add(-71 * h)})
+	e.db.SetReservationStatus(ctx, done.ID, model.StatusDone, "")
+	cancelled, _ := e.db.CreateReservation(ctx, model.Reservation{
+		ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 35}, Type: config.GR,
+		Title: "忍たま「第四の段」", Detail: "四", Start: t0.Add(30 * h), End: t0.Add(30*h + 30*time.Minute)})
+	e.db.SetReservationStatus(ctx, cancelled.ID, model.StatusCancelled, "")
+
+	var res struct {
+		Programs []struct {
+			EventID       int `json:"event_id"`
+			RebroadcastOf *struct {
+				Start       time.Time `json:"start"`
+				ChannelName string    `json:"channel_name"`
+				Status      string    `json:"status"`
+			} `json:"rebroadcast_of"`
+		} `json:"programs"`
+	}
+	e.do(t, "GET", "/api/search?q=忍たま&dup=1", "", &res)
+	got := map[int]string{}
+	for _, p := range res.Programs {
+		if p.RebroadcastOf != nil {
+			got[p.EventID] = p.RebroadcastOf.ChannelName + "/" + p.RebroadcastOf.Status + "/" + p.RebroadcastOf.Start.Format("15")
+		}
+	}
+	want := map[int]string{32: "NHK総合//00", 33: "NHK総合/done/21"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rebroadcasts = %v, want %v", got, want)
+	}
+	// dup なしでは付けない
+	e.do(t, "GET", "/api/search?q=忍たま", "", &res)
+	for _, p := range res.Programs {
+		if p.RebroadcastOf != nil {
+			t.Errorf("rebroadcast_of without dup: %+v", p)
+		}
+	}
+}

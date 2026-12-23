@@ -225,3 +225,46 @@ func TestApplyRulesSkipsRebroadcasts(t *testing.T) {
 		t.Errorf("first remaining airing withdrawn: %+v", got[3])
 	}
 }
+
+// 録画中の Run ループは、予約が取り消されたり失敗したりすると、その再放送を予約し直す
+func TestRunReservesRebroadcastAfterCancelAndMiss(t *testing.T) {
+	ctx := context.Background()
+	s, d := newService(t, &fakeRecpt1{})
+	now := time.Now()
+	h := time.Hour
+	first := addProgramDetail(t, d, 32736, 1032, 1, now.Add(h), h, "忍たま「第二の段」", "二")
+	addProgramDetail(t, d, 32736, 1024, 2, now.Add(24*h), h, "忍たま「第二の段」【再】", "二")
+	addProgramDetail(t, d, 32736, 1024, 3, now.Add(48*h), h, "忍たま「第二の段」【再】", "二")
+	d.CreateRule(ctx, model.KeywordRule{Name: "忍たま", Keyword: "忍たま", Enabled: true, SkipDuplicates: true})
+	if res, err := s.ApplyRules(ctx); err != nil || res.Added != 1 {
+		t.Fatalf("apply = %+v, %v", res, err)
+	}
+	stop := runService(t, s)
+	defer stop()
+
+	got := reservationsOf(t, d)
+	if err := s.Cancel(ctx, got[first.EventID].ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor := func(eid int) model.Reservation {
+		t.Helper()
+		for range 100 {
+			if r, ok := reservationsOf(t, d)[eid]; ok {
+				return r
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("event %d not reserved: %+v", eid, reservationsOf(t, d))
+		return model.Reservation{}
+	}
+	r2 := waitFor(2)
+
+	// 放送時刻を過ぎても録れなかった（missed）場合も、次の再放送を予約する
+	d.ExecContext(ctx, `UPDATE reservations SET start_at = ?, end_at = ? WHERE id = ?`,
+		now.Add(-2*h).Unix(), now.Add(-h).Unix(), r2.ID)
+	s.Notify()
+	waitFor(3)
+	if got := waitStatus(t, d, r2.ID, model.StatusFailed); got.Note == "" {
+		t.Errorf("missed reservation = %+v", got)
+	}
+}

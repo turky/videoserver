@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"videoserver/internal/config"
 	"videoserver/internal/db"
@@ -22,6 +23,18 @@ type searchResult struct {
 	Genres      []string             `json:"genres"`
 	Type        config.BroadcastType `json:"type"`
 	ChannelName string               `json:"channel_name"`
+	// RebroadcastOf is set (with dup=1) when the same episode airs earlier
+	// or was already reserved or recorded: a keyword rule that skips
+	// duplicates does not reserve this program.
+	RebroadcastOf *rebroadcastRef `json:"rebroadcast_of"`
+}
+
+// rebroadcastRef is the earlier airing of the same episode.
+type rebroadcastRef struct {
+	Start       time.Time `json:"start"`
+	ChannelName string    `json:"channel_name"`
+	// Status of its reservation ("" = not reserved, an earlier airing in the results)
+	Status model.ReservationStatus `json:"status"`
 }
 
 type facet struct {
@@ -30,7 +43,10 @@ type facet struct {
 	Count int    `json:"count"`
 }
 
-// searchPrograms: GET /api/search?q=&tags=字,再&genre=&type=GR&ext=1
+// searchPrograms: GET /api/search?q=&tags=字,再&genre=&type=GR&ext=1&dup=1
+//
+// With dup=1 each result tells whether it is a rebroadcast, the same way
+// keyword rules that skip duplicates decide (see recorder.ApplyRules).
 //
 // Searches programs that have not ended yet. Results are ordered by start
 // time. The tag / genre facets are counted over the programs matching the
@@ -106,6 +122,13 @@ func (s *Server) searchPrograms(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Start.Before(hits[j].Start) })
+	var rebroadcasts map[model.ProgramKey]*rebroadcastRef
+	if q.Get("dup") == "1" {
+		if rebroadcasts, err = s.rebroadcasts(r, hits); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
 	total := len(hits)
 	if len(hits) > maxSearchResults {
 		hits = hits[:maxSearchResults]
@@ -126,7 +149,7 @@ func (s *Server) searchPrograms(w http.ResponseWriter, r *http.Request) {
 			},
 			PlainTitle: search.PlainTitle(p.Title), Detail: p.Detail,
 			Tags: nonNil(search.Tags(p.Title)), Genres: nonNil(search.Genres(p)),
-			Type: ch.Type, ChannelName: ch.Name,
+			Type: ch.Type, ChannelName: ch.Name, RebroadcastOf: rebroadcasts[p.ProgramKey],
 		}
 	}
 
@@ -155,4 +178,46 @@ func (s *Server) searchPrograms(w http.ResponseWriter, r *http.Request) {
 		"programs": out, "total": total, "limit": maxSearchResults,
 		"tags": nonNil(tagFacets), "genres": nonNil(genreFacets),
 	})
+}
+
+// rebroadcasts finds, among programs sorted by start, those whose episode
+// has an earlier airing: a reservation that gets recorded (scheduled,
+// recording, done) or an earlier program in the list.
+func (s *Server) rebroadcasts(r *http.Request, ps []model.Program) (map[model.ProgramKey]*rebroadcastRef, error) {
+	all, err := s.DB.ListReservations(r.Context(), db.ReservationFilter{})
+	if err != nil {
+		return nil, err
+	}
+	names, err := s.channelNames(r)
+	if err != nil {
+		return nil, err
+	}
+	var prior, accepted search.Airings
+	gets := map[model.ProgramKey]bool{}
+	reserved := map[model.ProgramKey]bool{}
+	for _, res := range all {
+		reserved[res.ProgramKey] = true
+		if res.Status.Gets() {
+			gets[res.ProgramKey] = true
+			prior.Add(search.ReservationAiring(res))
+		}
+	}
+	out := map[model.ProgramKey]*rebroadcastRef{}
+	for _, p := range ps {
+		a := search.ProgramAiring(p)
+		e, ok := prior.Earlier(a)
+		if e2, ok2 := accepted.Earlier(a); ok2 && (!ok || e2.Start.Before(e.Start)) {
+			e, ok = e2, true
+		}
+		if ok {
+			out[p.ProgramKey] = &rebroadcastRef{Start: e.Start, Status: e.Status,
+				ChannelName: names[model.ServiceKey{NetworkID: e.Key.NetworkID, ServiceID: e.Key.ServiceID}]}
+			continue
+		}
+		// 取り消した・失敗した番組は「録った」に数えない
+		if !reserved[p.ProgramKey] || gets[p.ProgramKey] {
+			accepted.Add(a)
+		}
+	}
+	return out, nil
 }
