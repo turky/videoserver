@@ -13,7 +13,7 @@ import (
 // ErrAlreadyReserved is returned when the event already has an active reservation.
 var ErrAlreadyReserved = errors.New("already reserved")
 
-const reservationCols = `id, type, network_id, service_id, event_id, title, start_at, end_at, status, note, created_at, rule_id`
+const reservationCols = `id, type, network_id, service_id, event_id, title, start_at, end_at, status, note, created_at, rule_id, detail`
 
 func scanReservation(r scanner) (model.Reservation, error) {
 	var (
@@ -22,7 +22,7 @@ func scanReservation(r scanner) (model.Reservation, error) {
 		rule                sql.NullInt64
 	)
 	err := r.Scan(&res.ID, &res.Type, &res.NetworkID, &res.ServiceID, &res.EventID, &res.Title,
-		&start, &end, &res.Status, &res.Note, &created, &rule)
+		&start, &end, &res.Status, &res.Note, &created, &rule, &res.Detail)
 	res.RuleID = rule.Int64
 	res.Start, res.End, res.CreatedAt = time.Unix(start, 0), time.Unix(end, 0), time.Unix(created, 0)
 	return res, err
@@ -37,9 +37,9 @@ func (d *DB) CreateReservation(ctx context.Context, r model.Reservation) (model.
 		rule = r.RuleID
 	}
 	res, err := d.ExecContext(ctx, `
-		INSERT INTO reservations (type, network_id, service_id, event_id, title, start_at, end_at, status, created_at, updated_at, rule_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?)`,
-		r.Type, r.NetworkID, r.ServiceID, r.EventID, r.Title, r.Start.Unix(), r.End.Unix(), now.Unix(), now.Unix(), rule)
+		INSERT INTO reservations (type, network_id, service_id, event_id, title, start_at, end_at, status, created_at, updated_at, rule_id, detail)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)`,
+		r.Type, r.NetworkID, r.ServiceID, r.EventID, r.Title, r.Start.Unix(), r.End.Unix(), now.Unix(), now.Unix(), rule, r.Detail)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return r, ErrAlreadyReserved

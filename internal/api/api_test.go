@@ -590,6 +590,7 @@ func TestKeywordRules(t *testing.T) {
 			Name    string   `json:"name"`
 			Tags    []string `json:"tags"`
 			Enabled bool     `json:"enabled"`
+			Skip    bool     `json:"skip_duplicates"`
 		} `json:"rule"`
 		Result struct {
 			Added   int `json:"added"`
@@ -607,7 +608,7 @@ func TestKeywordRules(t *testing.T) {
 		t.Fatalf("create: %d", res.StatusCode)
 	}
 	// Eテレ番組・日テレ番組（BS番組は種別が違う）。名前はキーワードから
-	if created.Result.Added != 2 || created.Rule.Name != "番組" || !created.Rule.Enabled || created.Rule.Tags == nil {
+	if created.Result.Added != 2 || created.Rule.Name != "番組" || !created.Rule.Enabled || created.Rule.Tags == nil || !created.Rule.Skip {
 		t.Errorf("created = %+v", created)
 	}
 
@@ -638,10 +639,10 @@ func TestKeywordRules(t *testing.T) {
 	// 変更: 日テレだけにする → Eテレの予約が消える
 	id := itoa(created.Rule.ID)
 	var updated ruleResp
-	if res := e.do(t, "PUT", "/api/rules/"+id, `{"name":"日テレ","keyword":"日テレ","enabled":true}`, &updated); res.StatusCode != 200 {
+	if res := e.do(t, "PUT", "/api/rules/"+id, `{"name":"日テレ","keyword":"日テレ","enabled":true,"skip_duplicates":false}`, &updated); res.StatusCode != 200 {
 		t.Fatalf("update: %d", res.StatusCode)
 	}
-	if updated.Result.Removed != 1 || updated.Result.Added != 0 || updated.Rule.Name != "日テレ" {
+	if updated.Result.Removed != 1 || updated.Result.Added != 0 || updated.Rule.Name != "日テレ" || updated.Rule.Skip {
 		t.Errorf("updated = %+v", updated)
 	}
 	if res := e.do(t, "PUT", "/api/rules/999", `{"keyword":"x"}`, nil); res.StatusCode != 404 {
@@ -662,5 +663,60 @@ func TestKeywordRules(t *testing.T) {
 	e.do(t, "GET", "/api/reservations", "", &rs)
 	if len(rs) != 0 {
 		t.Errorf("reservations left = %+v", rs)
+	}
+}
+
+func TestSearchRebroadcasts(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	h := time.Hour
+	prog := func(sid, eid int, start time.Time, title, detail string) model.Program {
+		return model.Program{ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: sid, EventID: eid},
+			Start: start, End: start.Add(30 * time.Minute), Title: title, Detail: detail}
+	}
+	e.db.UpsertPrograms(ctx, []model.Program{
+		prog(1024, 31, t0.Add(3*h), "忍たま「第二の段」【字】", "二"),
+		prog(1032, 32, t0.Add(27*h), "忍たま「第二の段」【再】", "二"), // 31 の再放送
+		prog(1032, 33, t0.Add(28*h), "忍たま「第一の段」【再】", "一"), // 録画済みの回
+		prog(1032, 34, t0.Add(29*h), "忍たま「第三の段」【字】", "三"), // 初回
+		prog(1024, 35, t0.Add(30*h), "忍たま「第四の段」", "四"),    // 初回は取り消し済み
+		prog(1024, 36, t0.Add(31*h), "忍たま「第四の段」【再】", "四"), // → 予約対象
+	}, t0.Add(-h))
+	done, _ := e.db.CreateReservation(ctx, model.Reservation{
+		ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 99}, Type: config.GR,
+		Title: "忍たま「第一の段」", Detail: "一", Start: t0.Add(-72 * h), End: t0.Add(-71 * h)})
+	e.db.SetReservationStatus(ctx, done.ID, model.StatusDone, "")
+	cancelled, _ := e.db.CreateReservation(ctx, model.Reservation{
+		ProgramKey: model.ProgramKey{NetworkID: 32736, ServiceID: 1024, EventID: 35}, Type: config.GR,
+		Title: "忍たま「第四の段」", Detail: "四", Start: t0.Add(30 * h), End: t0.Add(30*h + 30*time.Minute)})
+	e.db.SetReservationStatus(ctx, cancelled.ID, model.StatusCancelled, "")
+
+	var res struct {
+		Programs []struct {
+			EventID       int `json:"event_id"`
+			RebroadcastOf *struct {
+				Start       time.Time `json:"start"`
+				ChannelName string    `json:"channel_name"`
+				Status      string    `json:"status"`
+			} `json:"rebroadcast_of"`
+		} `json:"programs"`
+	}
+	e.do(t, "GET", "/api/search?q=忍たま&dup=1", "", &res)
+	got := map[int]string{}
+	for _, p := range res.Programs {
+		if p.RebroadcastOf != nil {
+			got[p.EventID] = p.RebroadcastOf.ChannelName + "/" + p.RebroadcastOf.Status + "/" + p.RebroadcastOf.Start.Format("15")
+		}
+	}
+	want := map[int]string{32: "NHK総合//00", 33: "NHK総合/done/21"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rebroadcasts = %v, want %v", got, want)
+	}
+	// dup なしでは付けない
+	e.do(t, "GET", "/api/search?q=忍たま", "", &res)
+	for _, p := range res.Programs {
+		if p.RebroadcastOf != nil {
+			t.Errorf("rebroadcast_of without dup: %+v", p)
+		}
 	}
 }

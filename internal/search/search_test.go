@@ -68,3 +68,25 @@ func TestMatch(t *testing.T) {
 		t.Error("hiragana/katakana folding")
 	}
 }
+
+func TestEpisode(t *testing.T) {
+	base := EpisodeOf("アニメ　忍たま乱太郎「同室の探し物の段」【字】", "乱太郎・きり丸・しんベヱは")
+	for _, c := range []struct {
+		title, detail string
+		want          bool
+	}{
+		{"アニメ 忍たま乱太郎「同室の探し物の段」【字】【再】", "乱太郎・きり丸・しんベヱは", true},
+		{"アニメ　忍たま乱太郎「同室の探し物の段」（再）", "乱太郎・きり丸・しんベヱは", true},
+		{"アニメ　忍たま乱太郎「同室の探し物の段」", "", true}, // 概要がなければタイトルだけで判定
+		{"アニメ　忍たま乱太郎「同室の探し物の段」", "乱太郎・きり丸・しんベヱは　", true},
+		{"アニメ　忍たま乱太郎「最後の授業の段」【字】", "乱太郎・きり丸・しんベヱは", false},
+		{"アニメ　忍たま乱太郎「同室の探し物の段」【字】", "別の概要", false}, // 毎回同じタイトルの番組
+	} {
+		if got := base.Same(EpisodeOf(c.title, c.detail)); got != c.want {
+			t.Errorf("Same(%q, %q) = %v, want %v", c.title, c.detail, got, c.want)
+		}
+	}
+	if (Episode{}).Same(Episode{}) {
+		t.Error("empty titles are the same episode")
+	}
+}

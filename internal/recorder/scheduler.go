@@ -31,6 +31,14 @@ func (s *Service) Run(ctx context.Context) error {
 		if err != nil && ctx.Err() == nil {
 			s.Log.Error("scheduler tick", "err", err)
 		}
+		// 取り消し・失敗した予約があれば、その再放送をキーワード録画で予約する
+		if s.rulesPending.Swap(false) && ctx.Err() == nil {
+			if res, err := s.ApplyRules(ctx); err != nil {
+				s.Log.Error("keyword rules", "err", err)
+			} else if res.Added > 0 || res.Removed > 0 {
+				s.Log.Info("keyword rules applied", "added", res.Added, "removed", res.Removed)
+			}
+		}
 		timer.Reset(min(time.Until(next), s.Poll))
 	}
 }
@@ -56,6 +64,9 @@ func (s *Service) recover(ctx context.Context) error {
 		if _, err := s.DB.SetReservationStatus(ctx, r.ID, to, note, model.StatusRecording); err != nil {
 			return err
 		}
+		if to == model.StatusFailed {
+			s.rulesStale()
+		}
 	}
 	return nil
 }
@@ -77,6 +88,7 @@ func (s *Service) tick(ctx context.Context) (time.Time, error) {
 		case !r.End.After(now):
 			s.Log.Warn("reservation missed", "id", r.ID, "title", r.Title)
 			s.DB.SetReservationStatus(ctx, r.ID, model.StatusFailed, "missed: server was not running", model.StatusScheduled)
+			s.rulesStale()
 		case !startAt.After(now):
 			s.start(ctx, r)
 		case startAt.Before(next):

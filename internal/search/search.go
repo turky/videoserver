@@ -9,6 +9,7 @@ package search
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -284,4 +285,87 @@ func (c Condition) Match(p model.Program) bool {
 // RuleCondition is the condition of a keyword rule.
 func RuleCondition(k model.KeywordRule) Condition {
 	return Condition{Query: Parse(k.Keyword), Tags: k.Tags, Genre: k.Genre, Extended: k.Extended}
+}
+
+// Episode identifies one episode for skipping rebroadcasts: the folded
+// title without tag symbols, rebroadcast marks and spaces, and the folded
+// description without spaces.
+type Episode struct {
+	Title  string
+	Detail string
+}
+
+// EpisodeOf returns the episode key of a program title and description.
+func EpisodeOf(title, detail string) Episode {
+	t := Fold(PlainTitle(title))
+	for _, m := range []string{"(再放送)", "<再放送>", "【再放送】", "(再)", "<再>", "〈再〉", "《再》"} {
+		t = strings.ReplaceAll(t, m, "")
+	}
+	return Episode{Title: noSpace(t), Detail: noSpace(Fold(detail))}
+}
+
+func noSpace(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// Same reports whether two airings are the same episode: the titles are
+// equal and so are the descriptions, unless one of them has none. (Series
+// such as the news keep the same title every day but change the description.)
+func (e Episode) Same(o Episode) bool {
+	return e.Title != "" && e.Title == o.Title && (e.Detail == "" || o.Detail == "" || e.Detail == o.Detail)
+}
+
+// Airing is one broadcast of an episode, for the rebroadcast check.
+type Airing struct {
+	Episode Episode
+	Key     model.ProgramKey
+	Start   time.Time
+	// Status is the reservation's status when the airing comes from a
+	// reservation ("" for a program).
+	Status model.ReservationStatus
+}
+
+// ProgramAiring is the airing of a program.
+func ProgramAiring(p model.Program) Airing {
+	return Airing{Episode: EpisodeOf(p.Title, p.Detail), Key: p.ProgramKey, Start: p.Start}
+}
+
+// ReservationAiring is the airing a reservation records.
+func ReservationAiring(r model.Reservation) Airing {
+	return Airing{Episode: EpisodeOf(r.Title, r.Detail), Key: r.ProgramKey, Start: r.Start, Status: r.Status}
+}
+
+// Airings indexes airings by title.
+type Airings map[string][]Airing
+
+// Add records an airing.
+func (as *Airings) Add(a Airing) {
+	if *as == nil {
+		*as = Airings{}
+	}
+	(*as)[a.Episode.Title] = append((*as)[a.Episode.Title], a)
+}
+
+// Earlier returns the earliest other airing of the same episode that
+// starts no later than a.
+func (as Airings) Earlier(a Airing) (Airing, bool) {
+	var best Airing
+	found := false
+	for _, o := range as[a.Episode.Title] {
+		if o.Key != a.Key && !o.Start.After(a.Start) && o.Episode.Same(a.Episode) && (!found || o.Start.Before(best.Start)) {
+			best, found = o, true
+		}
+	}
+	return best, found
+}
+
+// Has reports whether an earlier airing of the same episode exists.
+func (as Airings) Has(a Airing) bool {
+	_, ok := as.Earlier(a)
+	return ok
 }

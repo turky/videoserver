@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"videoserver/internal/config"
@@ -58,6 +59,9 @@ type Service struct {
 
 	// rulesMu serializes ApplyRules / DeleteRule (EPG updates and API calls).
 	rulesMu sync.Mutex
+	// rulesPending asks the Run loop to apply keyword rules again: a
+	// reservation was cancelled or failed, so its rebroadcast may now be wanted.
+	rulesPending atomic.Bool
 
 	mu     sync.Mutex
 	active map[int64]*activeRec
@@ -93,6 +97,12 @@ func (s *Service) diskStat(dir string) (disk.Usage, error) {
 // Disk reports the free space of the recording directory.
 func (s *Service) Disk() (disk.Usage, error) { return s.diskStat(s.Dir) }
 
+// rulesStale makes the Run loop apply keyword rules again.
+func (s *Service) rulesStale() {
+	s.rulesPending.Store(true)
+	s.Notify()
+}
+
 // Notify wakes the scheduler loop to re-read reservations.
 func (s *Service) Notify() {
 	s.init()
@@ -125,7 +135,7 @@ func (s *Service) Reserve(ctx context.Context, key model.ProgramKey) (model.Rese
 		return model.Reservation{}, nil, err
 	}
 	r, err := s.DB.CreateReservation(ctx, model.Reservation{
-		ProgramKey: key, Type: ch.Type, Title: p.Title, Start: p.Start, End: p.End,
+		ProgramKey: key, Type: ch.Type, Title: p.Title, Detail: p.Detail, Start: p.Start, End: p.End,
 	})
 	if err != nil {
 		return r, nil, err
@@ -149,7 +159,7 @@ func (s *Service) Cancel(ctx context.Context, id int64) error {
 		return ErrNotActive
 	}
 	s.stopActive(id, errCancelled)
-	s.Notify()
+	s.rulesStale()
 	return nil
 }
 

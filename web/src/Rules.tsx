@@ -16,6 +16,7 @@ function Condition({ r }: { r: RuleView }) {
       {r.genre && <span className="tag">{r.genre}</span>}
       {r.type && <span className="tag">{TYPE_LABEL[r.type] ?? r.type}</span>}
       {r.extended && <span className="muted small">番組詳細も</span>}
+      {r.skip_duplicates && <span className="muted small">再放送を除く</span>}
     </span>
   );
 }
@@ -48,6 +49,7 @@ export function Rules() {
         type: r.type,
         extended: r.extended,
         enabled: !r.enabled,
+        skip_duplicates: r.skip_duplicates,
       }),
     );
   const remove = (r: RuleView) => {
@@ -67,7 +69,7 @@ export function Rules() {
         </a>
       </div>
       <p className="muted small">
-        条件に合う番組を自動で予約します。番組表を取得するたびに新しい番組を探します。取り消した予約や録画済みの番組は、また予約しません。
+        条件に合う番組を自動で予約します。番組表を取得するたびに新しい番組を探します。取り消した予約や録画済みの番組は、また予約しません。「再放送を除く」は、同じ回（タイトルと概要が同じ番組）を最初の放送だけ予約します。
       </p>
       {error && <p className="error">{error}</p>}
       {actionError && <p className="error">{actionError}</p>}

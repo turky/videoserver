@@ -69,6 +69,8 @@ type ruleBody struct {
 	Type     config.BroadcastType `json:"type"`
 	Extended bool                 `json:"extended"`
 	Enabled  *bool                `json:"enabled"` // default true
+	// SkipDuplicates: avoid rebroadcasts (default true)
+	SkipDuplicates *bool `json:"skip_duplicates"`
 }
 
 // rule validates the body. It returns a message for a 400 when invalid.
@@ -76,6 +78,7 @@ func (b ruleBody) rule() (model.KeywordRule, string) {
 	k := model.KeywordRule{
 		Name: strings.TrimSpace(b.Name), Keyword: strings.TrimSpace(b.Keyword), Genre: strings.TrimSpace(b.Genre),
 		Type: b.Type, Extended: b.Extended, Enabled: b.Enabled == nil || *b.Enabled, Tags: []string{},
+		SkipDuplicates: b.SkipDuplicates == nil || *b.SkipDuplicates,
 	}
 	if k.Type != "" && !k.Type.Valid() {
 		return k, "invalid type"

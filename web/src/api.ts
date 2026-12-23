@@ -42,6 +42,8 @@ export interface SearchResult extends ProgramSummary {
   genres: string[];
   type: BroadcastType;
   channel_name: string;
+  // 同じ回の前の放送（dup を付けて検索したとき）。キーワード録画の「再放送の重複を避ける」では予約しない
+  rebroadcast_of: { start: string; channel_name: string; status: ReservationStatus | "" } | null;
 }
 
 export interface Facet {
@@ -56,6 +58,7 @@ export interface SearchParams {
   genre: string;
   type: BroadcastType | "";
   ext: boolean;
+  dup?: boolean; // 再放送かどうかも調べる（URL には入れない）
 }
 
 export interface SearchResponse {
@@ -113,6 +116,7 @@ export interface RuleInput {
   type: BroadcastType | "";
   extended: boolean;
   enabled: boolean;
+  skip_duplicates: boolean; // 再放送の重複を避ける
 }
 
 export interface KeywordRule extends RuleInput {
@@ -129,6 +133,7 @@ export interface RuleView extends KeywordRule {
 export interface RuleResult {
   added: number;
   removed: number;
+  skipped: number; // 再放送の重複として予約しなかった番組
 }
 
 export interface Recording {
@@ -250,6 +255,7 @@ export const api = {
     if (p.genre) q.set("genre", p.genre);
     if (p.type) q.set("type", p.type);
     if (p.ext) q.set("ext", "1");
+    if (p.dup) q.set("dup", "1");
     return request<SearchResponse>("GET", `api/search?${q}`);
   },
   rules: () => request<RuleView[]>("GET", "api/rules"),

@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"videoserver/internal/db"
@@ -18,6 +19,9 @@ const RuleLookahead = 8 * 24 * time.Hour
 type RuleResult struct {
 	Added   int `json:"added"`
 	Removed int `json:"removed"`
+	// Skipped counts matching programs not reserved because the same
+	// episode airs earlier or was already recorded (rules with SkipDuplicates).
+	Skipped int `json:"skipped"`
 }
 
 // ApplyRules brings the reservations of keyword rules up to date with the
@@ -26,9 +30,13 @@ type RuleResult struct {
 //   - every upcoming program matching an enabled rule is reserved, unless
 //     the program already has a reservation in any status (a manual one, a
 //     finished recording, or one the user cancelled: it is not reserved again);
+//   - with SkipDuplicates, a program is not reserved when the same episode
+//     (search.Episode) has an earlier reservation or recording, or airs
+//     earlier within the lookahead: only the first airing is recorded;
 //   - a rule's reservation that has not started yet is removed when no
-//     enabled rule matches its program any more (the rule was changed or
-//     disabled, the program changed, or its channel was disabled).
+//     enabled rule wants its program any more (the rule was changed or
+//     disabled, the program changed, its channel was disabled, or it
+//     became a rebroadcast of an earlier airing).
 //
 // It runs after every EPG update and whenever a rule changes.
 func (s *Service) ApplyRules(ctx context.Context) (RuleResult, error) {
@@ -64,7 +72,7 @@ func (s *Service) ApplyRules(ctx context.Context) (RuleResult, error) {
 		p    model.Program
 		rule model.KeywordRule
 	}
-	wanted := map[model.ProgramKey]bool{}
+	matched := map[model.ProgramKey]bool{}
 	var order []want
 	for _, k := range rules {
 		cond := search.RuleCondition(k)
@@ -73,22 +81,60 @@ func (s *Service) ApplyRules(ctx context.Context) (RuleResult, error) {
 		}
 		for _, p := range ps {
 			ch := byKey[model.ServiceKey{NetworkID: p.NetworkID, ServiceID: p.ServiceID}]
-			if wanted[p.ProgramKey] || !p.End.After(now) || (k.Type != "" && ch.Type != k.Type) || !cond.Match(p) {
+			if matched[p.ProgramKey] || !p.End.After(now) || (k.Type != "" && ch.Type != k.Type) || !cond.Match(p) {
 				continue
 			}
-			wanted[p.ProgramKey] = true
+			matched[p.ProgramKey] = true
 			order = append(order, want{p, k})
 		}
 	}
+	// 放送順に見て、同じ回は最初の放送だけを予約する
+	slices.SortStableFunc(order, func(a, b want) int { return a.p.Start.Compare(b.p.Start) })
 
-	// 合わなくなった予約を取り下げる（始まる前のものだけ）
-	scheduled, err := s.DB.ListReservations(ctx, db.ReservationFilter{Statuses: []model.ReservationStatus{model.StatusScheduled}})
+	all, err := s.DB.ListReservations(ctx, db.ReservationFilter{})
 	if err != nil {
 		return res, err
 	}
-	for _, r := range scheduled {
-		if r.RuleID == 0 || wanted[r.ProgramKey] || !r.Start.Add(-s.PreMargin).After(now) ||
-			!r.Start.Before(now.Add(RuleLookahead)) {
+	// withdrawable: この実行で取り下げるかもしれない予約（ルールの予約で、まだ始まっていない）
+	withdrawable := func(r model.Reservation) bool {
+		return r.RuleID != 0 && r.Status == model.StatusScheduled && r.Start.Add(-s.PreMargin).After(now) &&
+			r.Start.Before(now.Add(RuleLookahead))
+	}
+	byEvent := map[model.ProgramKey]model.Reservation{}
+	var prior search.Airings // 予約・録画済みの回（この実行で変わらないもの）
+	for _, r := range all {
+		if cur, ok := byEvent[r.ProgramKey]; !ok || (!cur.Status.Gets() && r.Status.Gets()) {
+			byEvent[r.ProgramKey] = r
+		}
+		if r.Status.Gets() && !withdrawable(r) {
+			prior.Add(search.ReservationAiring(r))
+		}
+	}
+
+	wanted := map[model.ProgramKey]bool{}
+	var accepted search.Airings
+	var add []want
+	for _, w := range order {
+		a := search.ProgramAiring(w.p)
+		if w.rule.SkipDuplicates && (prior.Has(a) || accepted.Has(a)) {
+			res.Skipped++
+			continue
+		}
+		r, exists := byEvent[w.p.ProgramKey]
+		if exists && !r.Status.Gets() {
+			// 取り消した・失敗した番組はまた予約しない。再放送の判定にも数えない
+			continue
+		}
+		wanted[w.p.ProgramKey] = true
+		accepted.Add(a)
+		if !exists {
+			add = append(add, w)
+		}
+	}
+
+	// 合わなくなった予約（重複になったものを含む）を取り下げる（始まる前のものだけ）
+	for _, r := range all {
+		if !withdrawable(r) || wanted[r.ProgramKey] {
 			continue
 		}
 		ok, err := s.DB.DeleteUnstartedReservation(ctx, r.ID)
@@ -102,17 +148,11 @@ func (s *Service) ApplyRules(ctx context.Context) (RuleResult, error) {
 		}
 	}
 
-	reserved, err := s.DB.ReservedEvents(ctx, now)
-	if err != nil {
-		return res, err
-	}
-	for _, w := range order {
-		if reserved[w.p.ProgramKey] {
-			continue
-		}
+	for _, w := range add {
 		ch := byKey[model.ServiceKey{NetworkID: w.p.NetworkID, ServiceID: w.p.ServiceID}]
 		r, err := s.DB.CreateReservation(ctx, model.Reservation{
-			ProgramKey: w.p.ProgramKey, Type: ch.Type, Title: w.p.Title, Start: w.p.Start, End: w.p.End, RuleID: w.rule.ID,
+			ProgramKey: w.p.ProgramKey, Type: ch.Type, Title: w.p.Title, Detail: w.p.Detail,
+			Start: w.p.Start, End: w.p.End, RuleID: w.rule.ID,
 		})
 		if errors.Is(err, db.ErrAlreadyReserved) {
 			continue // 別のプロセス（CLI）が同時に予約した

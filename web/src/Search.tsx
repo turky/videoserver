@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { api, searchHash, type BroadcastType, type ProgramKey, type RuleInput, type SearchParams, type SearchResponse } from "./api";
+import {
+  api,
+  searchHash,
+  type BroadcastType,
+  type ProgramKey,
+  type RuleInput,
+  type SearchParams,
+  type SearchResponse,
+  type SearchResult,
+} from "./api";
 import { GENRE_CLASS } from "./Guide";
 import { ProgramDialog } from "./ProgramDialog";
-import { fmtRange, STATUS_LABEL } from "./util";
+import { fmtDateTime, fmtRange, STATUS_LABEL } from "./util";
 
 const TYPES: { value: BroadcastType | ""; label: string }[] = [
   { value: "", label: "すべて" },
@@ -25,15 +34,28 @@ function readHash(): SearchParams {
 // #/search?...&rule=3 は、キーワード録画 3 の条件の編集
 const readRuleId = () => Number(new URLSearchParams(location.hash.split("?")[1] ?? "").get("rule")) || undefined;
 
-const ruleInput = (p: SearchParams, name: string, enabled: boolean): RuleInput => ({
-  name,
+type RuleSettings = { name: string; enabled: boolean; skip_duplicates: boolean };
+
+const ruleInput = (p: SearchParams, r: RuleSettings): RuleInput => ({
+  ...r,
   keyword: p.q.trim(),
   tags: p.tags,
   genre: p.genre,
   type: p.type,
   extended: p.ext,
-  enabled,
 });
+
+const skippedNote = (n: number) => (n > 0 ? `、再放送 ${n} 件は除外` : "");
+
+const REBROADCAST_STATUS: Record<string, string> = {
+  "": "この前の放送",
+  scheduled: "予約中",
+  recording: "録画中",
+  done: "録画済み",
+};
+
+const rebroadcastTitle = (r: NonNullable<SearchResult["rebroadcast_of"]>) =>
+  `${fmtDateTime(new Date(r.start))} ${r.channel_name} の放送（${REBROADCAST_STATUS[r.status] ?? r.status}）と同じ回です`;
 
 export function Search() {
   const [params, setParams] = useState<SearchParams>(readHash);
@@ -46,7 +68,7 @@ export function Search() {
   const inputRef = useRef<HTMLInputElement>(null);
   // 編集中のキーワード録画
   const [ruleId, setRuleId] = useState(readRuleId);
-  const [rule, setRule] = useState<{ name: string; enabled: boolean }>();
+  const [rule, setRule] = useState<RuleSettings>();
   const [ruleMsg, setRuleMsg] = useState<string>();
   const [ruleBusy, setRuleBusy] = useState(false);
 
@@ -55,7 +77,7 @@ export function Search() {
     api.rules().then(
       (rs) => {
         const r = rs.find((x) => x.id === ruleId);
-        if (r) setRule({ name: r.name, enabled: r.enabled });
+        if (r) setRule({ name: r.name, enabled: r.enabled, skip_duplicates: r.skip_duplicates });
         else setRuleId(undefined);
       },
       (e: Error) => setError(e.message),
@@ -75,7 +97,7 @@ export function Search() {
     history.replaceState(null, "", searchHash(params, ruleId));
     let stale = false;
     setLoading(true);
-    api.search(params).then(
+    api.search({ ...params, dup: true }).then(
       (r) => {
         if (stale) return;
         setRes(r);
@@ -93,6 +115,9 @@ export function Search() {
     };
   }, [params, reloadKey, ruleId]);
 
+  // キーワード録画の編集中で重複を避けるなら、再放送は予約されない行として薄く出す
+  const skipping = ruleId !== undefined && rule?.skip_duplicates === true;
+
   useEffect(() => inputRef.current?.focus(), []);
 
   const toggleTag = (t: string) =>
@@ -109,14 +134,16 @@ export function Search() {
       // 入力中（検索前）のキーワードも含める
       const p = { ...params, q: text };
       if (ruleId && rule) {
-        const r = await api.updateRule(ruleId, ruleInput(p, rule.name, rule.enabled));
-        setRule({ name: r.rule.name, enabled: r.rule.enabled });
-        setRuleMsg(`「${r.rule.name}」を更新しました（予約 ${r.result.added} 件追加・${r.result.removed} 件取消）`);
+        const r = await api.updateRule(ruleId, ruleInput(p, rule));
+        setRule({ name: r.rule.name, enabled: r.rule.enabled, skip_duplicates: r.rule.skip_duplicates });
+        setRuleMsg(
+          `「${r.rule.name}」を更新しました（予約 ${r.result.added} 件追加・${r.result.removed} 件取消${skippedNote(r.result.skipped)}）`,
+        );
       } else {
-        const r = await api.createRule(ruleInput(p, "", true));
+        const r = await api.createRule(ruleInput(p, { name: "", enabled: true, skip_duplicates: true }));
         setRuleId(r.rule.id);
-        setRule({ name: r.rule.name, enabled: r.rule.enabled });
-        setRuleMsg(`キーワード録画「${r.rule.name}」を登録しました（${r.result.added} 件を予約）`);
+        setRule({ name: r.rule.name, enabled: r.rule.enabled, skip_duplicates: r.rule.skip_duplicates });
+        setRuleMsg(`キーワード録画「${r.rule.name}」を登録しました（${r.result.added} 件を予約${skippedNote(r.result.skipped)}）`);
       }
       update({ q: text });
       setReloadKey((n) => n + 1);
@@ -192,6 +219,14 @@ export function Search() {
           <label className="small">
             <input type="checkbox" checked={rule.enabled} onChange={(e) => setRule({ ...rule, enabled: e.target.checked })} /> 有効
           </label>
+          <label className="small" title="タイトルと概要が同じ番組は、最初の放送だけ予約します。録画済みの回の再放送も予約しません">
+            <input
+              type="checkbox"
+              checked={rule.skip_duplicates}
+              onChange={(e) => setRule({ ...rule, skip_duplicates: e.target.checked })}
+            />{" "}
+            再放送の重複を避ける
+          </label>
           <button className="primary small" disabled={ruleBusy || !ruleable} onClick={saveRule}>
             この条件で更新
           </button>
@@ -208,7 +243,9 @@ export function Search() {
           >
             編集をやめる
           </a>
-          <span className="muted small">下の検索結果が、この条件で予約される番組です。</span>
+          <span className="muted small">
+            下の検索結果が、この条件で予約される番組です{rule.skip_duplicates && "（再放送の重複は除きます）"}。
+          </span>
         </div>
       )}
       {ruleMsg && (
@@ -271,7 +308,11 @@ export function Search() {
                 </thead>
                 <tbody>
                   {res.programs.map((p) => (
-                    <tr key={`${p.network_id}-${p.service_id}-${p.event_id}`} className="clickable" onClick={() => setSelected(p)}>
+                    <tr
+                      key={`${p.network_id}-${p.service_id}-${p.event_id}`}
+                      className={`clickable${skipping && p.rebroadcast_of && !p.reservation ? " skipped" : ""}`}
+                      onClick={() => setSelected(p)}
+                    >
                       <td className="nowrap">{fmtRange(p.start, p.end)}</td>
                       <td className="nowrap">{p.channel_name}</td>
                       <td>
@@ -291,6 +332,11 @@ export function Search() {
                           <span className={`status s-${p.reservation.status}`}>
                             {p.reservation.conflict ? "競合" : STATUS_LABEL[p.reservation.status]}
                             {p.reservation.rule_id ? <span className="auto" title="キーワード録画による予約">自動</span> : null}
+                          </span>
+                        )}
+                        {p.rebroadcast_of && (
+                          <span className="rebroadcast" title={rebroadcastTitle(p.rebroadcast_of)}>
+                            再放送
                           </span>
                         )}
                       </td>

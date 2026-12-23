@@ -91,6 +91,9 @@ func (s *Service) start(ctx context.Context, r model.Reservation) {
 			s.Log.Error("finish reservation", "id", r.ID, "err", err)
 		}
 		s.Log.Info("recording finished", "id", r.ID, "title", r.Title, "status", status, "note", note)
+		if status == model.StatusFailed || status == model.StatusCancelled {
+			s.rulesStale()
+		}
 	})
 }
 

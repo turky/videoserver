@@ -86,6 +86,11 @@ const (
 // Active reports whether the reservation still occupies (or will occupy) a tuner.
 func (s ReservationStatus) Active() bool { return s == StatusScheduled || s == StatusRecording }
 
+// Gets reports whether the program is (or will be) recorded: scheduled,
+// recording or done. A cancelled or failed one does not, so its
+// rebroadcast may still be reserved.
+func (s ReservationStatus) Gets() bool { return s.Active() || s == StatusDone }
+
 type Reservation struct {
 	ID int64 `json:"id"`
 	ProgramKey
@@ -98,6 +103,9 @@ type Reservation struct {
 	CreatedAt time.Time            `json:"created_at"`
 	// RuleID is the keyword rule that created the reservation (0 = manual).
 	RuleID int64 `json:"rule_id,omitempty"`
+	// Detail is the program description at reservation time (to recognize
+	// rebroadcasts after the program has left the EPG).
+	Detail string `json:"-"`
 }
 
 // KeywordRule reserves every upcoming program matching its condition
@@ -111,6 +119,9 @@ type KeywordRule struct {
 	Type     config.BroadcastType `json:"type"` // "" = all
 	Extended bool                 `json:"extended"`
 	Enabled  bool                 `json:"enabled"`
+	// SkipDuplicates: do not reserve an episode that already has an earlier
+	// reservation or recording (rebroadcasts).
+	SkipDuplicates bool `json:"skip_duplicates"`
 	// CreatedAt / UpdatedAt are set by the database.
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
