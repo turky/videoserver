@@ -71,12 +71,21 @@ export function Guide() {
           ))}
         </div>
         {hidden > 0 && <span className="muted small">番組のない {hidden} 局は非表示</span>}
-        {error && <span className="error">読み込みに失敗しました: {error}</span>}
+        {error && guide && <span className="error">更新に失敗しました: {error}</span>}
       </div>
 
       <div className="grid-scroll" ref={scrollRef}>
         {!guide ? (
-          <p className="muted pad">読み込み中…</p>
+          error ? (
+            <p className="pad">
+              <span className="error">番組表を読み込めませんでした: {error}</span>{" "}
+              <button className="small" onClick={reload}>
+                再読み込み
+              </button>
+            </p>
+          ) : (
+            <p className="muted pad">読み込み中…</p>
+          )
         ) : channels.length === 0 ? (
           <p className="muted pad">
             {guide.channels.length === 0

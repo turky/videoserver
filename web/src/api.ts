@@ -24,6 +24,7 @@ export interface ReservationRef {
   id: number;
   status: ReservationStatus;
   conflict: boolean;
+  rule_id?: number; // キーワード録画による予約
 }
 
 export interface ProgramSummary extends ProgramKey {
@@ -94,11 +95,40 @@ export interface Reservation extends ProgramKey {
   status: ReservationStatus;
   note: string;
   created_at: string;
+  rule_id?: number;
 }
 
 export interface ReservationView extends Reservation {
   channel_name: string;
+  rule_name?: string;
   conflicts: Reservation[];
+}
+
+// キーワード録画の条件（検索と同じ）
+export interface RuleInput {
+  name: string;
+  keyword: string;
+  tags: string[];
+  genre: string;
+  type: BroadcastType | "";
+  extended: boolean;
+  enabled: boolean;
+}
+
+export interface KeywordRule extends RuleInput {
+  id: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RuleView extends KeywordRule {
+  reserved: number;
+  next: ReservationView | null;
+}
+
+export interface RuleResult {
+  added: number;
+  removed: number;
 }
 
 export interface Recording {
@@ -169,6 +199,8 @@ export class ApiError extends Error {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
+    // 古い応答をブラウザのキャッシュから使わない（ページの復元時など）
+    cache: "no-store",
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -220,8 +252,34 @@ export const api = {
     if (p.ext) q.set("ext", "1");
     return request<SearchResponse>("GET", `api/search?${q}`);
   },
+  rules: () => request<RuleView[]>("GET", "api/rules"),
+  createRule: (r: RuleInput) => request<{ rule: KeywordRule; result: RuleResult }>("POST", "api/rules", r),
+  updateRule: (id: number, r: RuleInput) => request<{ rule: KeywordRule; result: RuleResult }>("PUT", `api/rules/${id}`, r),
+  deleteRule: (id: number) => request<{ result: RuleResult }>("DELETE", `api/rules/${id}`),
   ui: () => request<{ links: MenuLink[] }>("GET", "api/ui"),
   tuners: () => request<TunerStatus[]>("GET", "api/tuners"),
   epg: () => request<EpgStatus>("GET", "api/epg"),
   epgUpdate: () => request<{ status: string }>("POST", "api/epg/update"),
 };
+
+// 検索条件とキーワード録画の条件の変換
+export const ruleToSearch = (r: RuleInput): SearchParams => ({
+  q: r.keyword,
+  tags: r.tags,
+  genre: r.genre,
+  type: r.type,
+  ext: r.extended,
+});
+
+// 検索画面の URL（rule を付けると、そのキーワード録画の編集になる）
+export function searchHash(p: SearchParams, rule?: number): string {
+  const q = new URLSearchParams();
+  if (p.q) q.set("q", p.q);
+  if (p.tags.length) q.set("tags", p.tags.join(","));
+  if (p.genre) q.set("genre", p.genre);
+  if (p.type) q.set("type", p.type);
+  if (p.ext) q.set("ext", "1");
+  if (rule) q.set("rule", String(rule));
+  const s = q.toString();
+  return `#/search${s ? `?${s}` : ""}`;
+}

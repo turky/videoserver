@@ -57,6 +57,11 @@ export function Reservations() {
                       チューナー不足: {r.conflicts.map((c) => c.title).join("、")} と重なっています
                     </div>
                   )}
+                  {r.rule_id ? (
+                    <div className="muted small">
+                      キーワード録画: <a href="#/rules">{r.rule_name || `#${r.rule_id}`}</a>
+                    </div>
+                  ) : null}
                   {r.note && <div className="muted small">{r.note}</div>}
                 </td>
                 <td className="nowrap">

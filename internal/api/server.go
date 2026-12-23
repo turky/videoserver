@@ -55,6 +55,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/reservations", s.listReservations)
 	mux.HandleFunc("POST /api/reservations", s.createReservation)
 	mux.HandleFunc("DELETE /api/reservations/{id}", s.cancelReservation)
+	mux.HandleFunc("GET /api/rules", s.listRules)
+	mux.HandleFunc("POST /api/rules", s.createRule)
+	mux.HandleFunc("PUT /api/rules/{id}", s.updateRule)
+	mux.HandleFunc("DELETE /api/rules/{id}", s.deleteRule)
 	mux.HandleFunc("GET /api/recordings", s.listRecordings)
 	mux.HandleFunc("GET /api/recordings/{id}/file", s.recordingFile)
 	mux.HandleFunc("GET /api/recordings/{id}/mp4", s.recordingMP4)
@@ -130,6 +134,8 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 番組表や状態は時刻とともに変わるので、ブラウザに保存させない
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

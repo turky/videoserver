@@ -14,6 +14,7 @@ import (
 	"videoserver/internal/api"
 	"videoserver/internal/encoder"
 	"videoserver/internal/epg"
+	"videoserver/internal/recorder"
 	"videoserver/internal/tuner"
 	"videoserver/web"
 )
@@ -43,6 +44,8 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 				return
 			}
 			rec.ApplyTimeChanges(changed)
+			// 新しく番組表に載った番組をキーワード録画で予約する
+			applyRules(ctx, a, rec)
 		},
 	}
 	static := web.Handler()
@@ -93,6 +96,8 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	// 前回の起動から後に足された番組（epg -local）や、止まっている間の時間の経過を反映する
+	applyRules(runCtx, a, rec)
 	wg.Go(func() { fail(rec.Run(runCtx)); stop() })
 	wg.Go(func() { fail(daily.Run(runCtx)); stop() })
 	wg.Go(func() { fail(enc.Run(runCtx)); stop() })
@@ -109,4 +114,15 @@ func (a *app) runServe(ctx context.Context, args []string) error {
 	fail(httpServer.Shutdown(shutdownCtx))
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+func applyRules(ctx context.Context, a *app, rec *recorder.Service) {
+	res, err := rec.ApplyRules(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Error("keyword rules", "err", err)
+		}
+		return
+	}
+	a.log.Info("keyword rules applied", "added", res.Added, "removed", res.Removed)
 }

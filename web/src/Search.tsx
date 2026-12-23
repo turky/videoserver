@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type BroadcastType, type ProgramKey, type SearchParams, type SearchResponse } from "./api";
+import { api, searchHash, type BroadcastType, type ProgramKey, type RuleInput, type SearchParams, type SearchResponse } from "./api";
 import { GENRE_CLASS } from "./Guide";
 import { ProgramDialog } from "./ProgramDialog";
 import { fmtRange, STATUS_LABEL } from "./util";
@@ -22,16 +22,18 @@ function readHash(): SearchParams {
   };
 }
 
-function writeHash(p: SearchParams) {
-  const q = new URLSearchParams();
-  if (p.q) q.set("q", p.q);
-  if (p.tags.length) q.set("tags", p.tags.join(","));
-  if (p.genre) q.set("genre", p.genre);
-  if (p.type) q.set("type", p.type);
-  if (p.ext) q.set("ext", "1");
-  const s = q.toString();
-  history.replaceState(null, "", `#/search${s ? `?${s}` : ""}`);
-}
+// #/search?...&rule=3 は、キーワード録画 3 の条件の編集
+const readRuleId = () => Number(new URLSearchParams(location.hash.split("?")[1] ?? "").get("rule")) || undefined;
+
+const ruleInput = (p: SearchParams, name: string, enabled: boolean): RuleInput => ({
+  name,
+  keyword: p.q.trim(),
+  tags: p.tags,
+  genre: p.genre,
+  type: p.type,
+  extended: p.ext,
+  enabled,
+});
 
 export function Search() {
   const [params, setParams] = useState<SearchParams>(readHash);
@@ -42,6 +44,23 @@ export function Search() {
   const [selected, setSelected] = useState<ProgramKey | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 編集中のキーワード録画
+  const [ruleId, setRuleId] = useState(readRuleId);
+  const [rule, setRule] = useState<{ name: string; enabled: boolean }>();
+  const [ruleMsg, setRuleMsg] = useState<string>();
+  const [ruleBusy, setRuleBusy] = useState(false);
+
+  useEffect(() => {
+    if (!ruleId) return;
+    api.rules().then(
+      (rs) => {
+        const r = rs.find((x) => x.id === ruleId);
+        if (r) setRule({ name: r.name, enabled: r.enabled });
+        else setRuleId(undefined);
+      },
+      (e: Error) => setError(e.message),
+    );
+  }, [ruleId]);
 
   const update = (p: Partial<SearchParams>) => setParams((prev) => ({ ...prev, ...p }));
 
@@ -53,7 +72,7 @@ export function Search() {
   }, [text, params.q]);
 
   useEffect(() => {
-    writeHash(params);
+    history.replaceState(null, "", searchHash(params, ruleId));
     let stale = false;
     setLoading(true);
     api.search(params).then(
@@ -72,13 +91,46 @@ export function Search() {
     return () => {
       stale = true;
     };
-  }, [params, reloadKey]);
+  }, [params, reloadKey, ruleId]);
 
   useEffect(() => inputRef.current?.focus(), []);
 
   const toggleTag = (t: string) =>
     update({ tags: params.tags.includes(t) ? params.tags.filter((x) => x !== t) : [...params.tags, t] });
   const hasCondition = params.q.trim() !== "" || params.tags.length > 0 || params.genre !== "";
+  // 除外の語だけでは、ほとんどの番組に合ってしまうので登録できない
+  const ruleable = text.split(/[\s　]+/).some((t) => t !== "" && !/^[-－]/.test(t)) || params.tags.length > 0 || params.genre !== "";
+
+  const saveRule = async () => {
+    setRuleBusy(true);
+    setRuleMsg(undefined);
+    setError(undefined);
+    try {
+      // 入力中（検索前）のキーワードも含める
+      const p = { ...params, q: text };
+      if (ruleId && rule) {
+        const r = await api.updateRule(ruleId, ruleInput(p, rule.name, rule.enabled));
+        setRule({ name: r.rule.name, enabled: r.rule.enabled });
+        setRuleMsg(`「${r.rule.name}」を更新しました（予約 ${r.result.added} 件追加・${r.result.removed} 件取消）`);
+      } else {
+        const r = await api.createRule(ruleInput(p, "", true));
+        setRuleId(r.rule.id);
+        setRule({ name: r.rule.name, enabled: r.rule.enabled });
+        setRuleMsg(`キーワード録画「${r.rule.name}」を登録しました（${r.result.added} 件を予約）`);
+      }
+      update({ q: text });
+      setReloadKey((n) => n + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const leaveRule = () => {
+    setRuleId(undefined);
+    setRule(undefined);
+    setRuleMsg(undefined);
+  };
   const clear = () => {
     setText("");
     setParams({ q: "", tags: [], genre: "", type: params.type, ext: params.ext });
@@ -119,7 +171,51 @@ export function Search() {
             条件をクリア
           </a>
         )}
+        {!ruleId && hasCondition && (
+          <button className="primary small" disabled={ruleBusy || !ruleable} onClick={saveRule} title="条件に合う番組を自動で予約します">
+            この条件でキーワード録画
+          </button>
+        )}
       </div>
+
+      {ruleId && rule && (
+        <div className="rule-edit">
+          <span>
+            キーワード録画を編集中:
+          </span>
+          <input
+            type="text"
+            value={rule.name}
+            placeholder="名前（空ならキーワードから）"
+            onChange={(e) => setRule({ ...rule, name: e.target.value })}
+          />
+          <label className="small">
+            <input type="checkbox" checked={rule.enabled} onChange={(e) => setRule({ ...rule, enabled: e.target.checked })} /> 有効
+          </label>
+          <button className="primary small" disabled={ruleBusy || !ruleable} onClick={saveRule}>
+            この条件で更新
+          </button>
+          <a className="small" href="#/rules">
+            一覧へ
+          </a>
+          <a
+            href="#"
+            className="small muted"
+            onClick={(e) => {
+              e.preventDefault();
+              leaveRule();
+            }}
+          >
+            編集をやめる
+          </a>
+          <span className="muted small">下の検索結果が、この条件で予約される番組です。</span>
+        </div>
+      )}
+      {ruleMsg && (
+        <p className="notice">
+          {ruleMsg} <a href="#/rules">キーワード録画の一覧</a>
+        </p>
+      )}
 
       {res && (
         <div className="facets">
@@ -194,6 +290,7 @@ export function Search() {
                         {p.reservation && (
                           <span className={`status s-${p.reservation.status}`}>
                             {p.reservation.conflict ? "競合" : STATUS_LABEL[p.reservation.status]}
+                            {p.reservation.rule_id ? <span className="auto" title="キーワード録画による予約">自動</span> : null}
                           </span>
                         )}
                       </td>

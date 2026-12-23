@@ -56,6 +56,9 @@ type Service struct {
 	// DiskStat は空き容量の取得（テスト用に差し替え可能）。nil = disk.Stat
 	DiskStat func(dir string) (disk.Usage, error)
 
+	// rulesMu serializes ApplyRules / DeleteRule (EPG updates and API calls).
+	rulesMu sync.Mutex
+
 	mu     sync.Mutex
 	active map[int64]*activeRec
 	wake   chan struct{}

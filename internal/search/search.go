@@ -248,3 +248,40 @@ func Genres(p model.Program) []string {
 	}
 	return out
 }
+
+// Condition is a full search condition: keywords, title tags (all must be
+// present) and a large genre. The program search and keyword rules use it.
+type Condition struct {
+	Query    Query
+	Tags     []string
+	Genre    string
+	Extended bool // keywords also match the extended description
+}
+
+// Specific reports whether the condition narrows the programs down at all:
+// a keyword to include, a tag or a genre. (Only excluding words would
+// match nearly every program.)
+func (c Condition) Specific() bool {
+	return len(c.Query.Include) > 0 || len(c.Tags) > 0 || c.Genre != ""
+}
+
+// Match reports whether a program satisfies every part of the condition.
+func (c Condition) Match(p model.Program) bool {
+	if !c.Query.Match(p, c.Extended) {
+		return false
+	}
+	if len(c.Tags) > 0 {
+		pt := Tags(p.Title)
+		for _, t := range c.Tags {
+			if !slices.Contains(pt, t) {
+				return false
+			}
+		}
+	}
+	return c.Genre == "" || slices.Contains(Genres(p), c.Genre)
+}
+
+// RuleCondition is the condition of a keyword rule.
+func RuleCondition(k model.KeywordRule) Condition {
+	return Condition{Query: Parse(k.Keyword), Tags: k.Tags, Genre: k.Genre, Extended: k.Extended}
+}

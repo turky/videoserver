@@ -1,0 +1,147 @@
+package recorder
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"videoserver/internal/config"
+	"videoserver/internal/db"
+	"videoserver/internal/model"
+)
+
+func reservationsOf(t *testing.T, d *db.DB) map[int]model.Reservation {
+	t.Helper()
+	rs, err := d.ListReservations(context.Background(), db.ReservationFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[int]model.Reservation{}
+	for _, r := range rs {
+		out[r.EventID] = r
+	}
+	return out
+}
+
+func TestApplyRules(t *testing.T) {
+	ctx := context.Background()
+	s, d := newService(t, &fakeRecpt1{})
+	now := time.Now().Truncate(time.Minute)
+	s.Now = func() time.Time { return now }
+	h := time.Hour
+	addProgram(t, d, 32736, 1024, 1, now.Add(h), h, "ドラマ　ほんまもん【字】")
+	addProgram(t, d, 32736, 1024, 2, now.Add(2*h), h, "ほんまもん【再】")
+	addProgram(t, d, 32736, 1032, 3, now.Add(h), h, "ニュース")
+	addProgram(t, d, 4, 101, 4, now.Add(h), h, "ほんまもん（BS）")
+	addProgram(t, d, 32736, 1024, 5, now.Add(-2*h), h, "ほんまもん（終わった）")
+	manual := addProgram(t, d, 32737, 1040, 6, now.Add(3*h), h, "ホンマモン特集")
+
+	if _, _, err := s.Reserve(ctx, manual); err != nil {
+		t.Fatal(err)
+	}
+	rule, err := d.CreateRule(ctx, model.KeywordRule{Name: "ほんまもん", Keyword: "ほんまもん -再", Type: config.GR, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.ApplyRules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 だけ: 2 は「再」を除外、4 は BS、5 は終了済み、6 は手動の予約が先にある
+	if res.Added != 1 || res.Removed != 0 {
+		t.Fatalf("first run = %+v", res)
+	}
+	got := reservationsOf(t, d)
+	if got[1].RuleID != rule.ID || got[6].RuleID != 0 || len(got) != 2 {
+		t.Fatalf("reservations = %+v", got)
+	}
+
+	// もう一度実行しても増えない
+	if res, _ := s.ApplyRules(ctx); res != (RuleResult{}) {
+		t.Errorf("second run = %+v", res)
+	}
+
+	// ユーザーが取り消した番組は、また予約しない
+	if err := s.Cancel(ctx, got[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.ApplyRules(ctx); res.Added != 0 {
+		t.Errorf("cancelled program reserved again: %+v", res)
+	}
+
+	// 条件を変えると、合わなくなった予約は消え、合うようになった番組を予約する
+	rule.Keyword, rule.Type = "ほんまもん", ""
+	if _, err := d.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.ApplyRules(ctx); res.Added != 2 { // 2 と 4
+		t.Errorf("widened = %+v", res)
+	}
+	rule.Keyword = "ほんまもん -BS"
+	if _, err := d.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.ApplyRules(ctx); res.Removed != 1 || res.Added != 0 {
+		t.Errorf("narrowed = %+v", res)
+	}
+	got = reservationsOf(t, d)
+	if _, ok := got[4]; ok {
+		t.Errorf("BS reservation not withdrawn: %+v", got[4])
+	}
+
+	// 無効にすると予約を取り下げる。手動の予約と取り消し済みは残る
+	rule.Enabled = false
+	if _, err := d.UpdateRule(ctx, rule); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.ApplyRules(ctx); res.Removed != 1 {
+		t.Errorf("disabled = %+v", res)
+	}
+	got = reservationsOf(t, d)
+	if len(got) != 2 || got[1].Status != model.StatusCancelled || got[6].Status != model.StatusScheduled {
+		t.Errorf("after disable = %+v", got)
+	}
+}
+
+func TestApplyRulesKeepsStartedAndDeleteRule(t *testing.T) {
+	ctx := context.Background()
+	s, d := newService(t, &fakeRecpt1{})
+	now := time.Now().Truncate(time.Minute)
+	s.Now = func() time.Time { return now }
+	addProgram(t, d, 32736, 1024, 1, now.Add(-10*time.Minute), time.Hour, "将棋の時間【字】")
+	addProgram(t, d, 32736, 1024, 2, now.Add(24*time.Hour), time.Hour, "将棋の時間【字】")
+	addProgram(t, d, 32736, 1032, 3, now.Add(24*time.Hour), time.Hour, "囲碁の時間【字】")
+
+	// タグだけ・ジャンルだけの条件でもよい。除外だけの条件は何も予約しない
+	if _, err := d.CreateRule(ctx, model.KeywordRule{Name: "除外だけ", Keyword: "-将棋", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	rule, _ := d.CreateRule(ctx, model.KeywordRule{Name: "将棋", Keyword: "将棋", Enabled: true})
+	if res, _ := s.ApplyRules(ctx); res.Added != 2 { // 放送中の 1 も
+		t.Fatalf("apply = %+v", res)
+	}
+
+	// 放送中（開始済み）の予約は条件から外れても消さない
+	rule.Keyword = "囲碁"
+	d.UpdateRule(ctx, rule)
+	if res, _ := s.ApplyRules(ctx); res.Removed != 1 || res.Added != 1 {
+		t.Errorf("changed = %+v", res)
+	}
+	got := reservationsOf(t, d)
+	if got[1].RuleID != rule.ID {
+		t.Errorf("started reservation removed: %+v", got)
+	}
+
+	// ルールを消すと、始まっていない予約も消える。始まったものは手動の予約として残る
+	res, err := s.DeleteRule(ctx, rule.ID)
+	if err != nil || res.Removed != 1 {
+		t.Fatalf("delete = %+v, %v", res, err)
+	}
+	got = reservationsOf(t, d)
+	if len(got) != 1 || got[1].RuleID != 0 || got[1].Status != model.StatusScheduled {
+		t.Errorf("after delete = %+v", got)
+	}
+	if _, err := s.DeleteRule(ctx, rule.ID); err == nil {
+		t.Error("deleting a missing rule succeeded")
+	}
+}
