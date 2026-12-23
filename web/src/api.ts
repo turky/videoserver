@@ -113,6 +113,7 @@ export interface RuleInput {
   type: BroadcastType | "";
   extended: boolean;
   enabled: boolean;
+  skip_duplicates: boolean; // 再放送の重複を避ける
 }
 
 export interface KeywordRule extends RuleInput {
@@ -129,6 +130,7 @@ export interface RuleView extends KeywordRule {
 export interface RuleResult {
   added: number;
   removed: number;
+  skipped: number; // 再放送の重複として予約しなかった番組
 }
 
 export interface Recording {

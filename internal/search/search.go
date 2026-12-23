@@ -285,3 +285,36 @@ func (c Condition) Match(p model.Program) bool {
 func RuleCondition(k model.KeywordRule) Condition {
 	return Condition{Query: Parse(k.Keyword), Tags: k.Tags, Genre: k.Genre, Extended: k.Extended}
 }
+
+// Episode identifies one episode for skipping rebroadcasts: the folded
+// title without tag symbols, rebroadcast marks and spaces, and the folded
+// description without spaces.
+type Episode struct {
+	Title  string
+	Detail string
+}
+
+// EpisodeOf returns the episode key of a program title and description.
+func EpisodeOf(title, detail string) Episode {
+	t := Fold(PlainTitle(title))
+	for _, m := range []string{"(再放送)", "<再放送>", "【再放送】", "(再)", "<再>", "〈再〉", "《再》"} {
+		t = strings.ReplaceAll(t, m, "")
+	}
+	return Episode{Title: noSpace(t), Detail: noSpace(Fold(detail))}
+}
+
+func noSpace(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// Same reports whether two airings are the same episode: the titles are
+// equal and so are the descriptions, unless one of them has none. (Series
+// such as the news keep the same title every day but change the description.)
+func (e Episode) Same(o Episode) bool {
+	return e.Title != "" && e.Title == o.Title && (e.Detail == "" || o.Detail == "" || e.Detail == o.Detail)
+}

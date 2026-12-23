@@ -25,15 +25,18 @@ function readHash(): SearchParams {
 // #/search?...&rule=3 は、キーワード録画 3 の条件の編集
 const readRuleId = () => Number(new URLSearchParams(location.hash.split("?")[1] ?? "").get("rule")) || undefined;
 
-const ruleInput = (p: SearchParams, name: string, enabled: boolean): RuleInput => ({
-  name,
+type RuleSettings = { name: string; enabled: boolean; skip_duplicates: boolean };
+
+const ruleInput = (p: SearchParams, r: RuleSettings): RuleInput => ({
+  ...r,
   keyword: p.q.trim(),
   tags: p.tags,
   genre: p.genre,
   type: p.type,
   extended: p.ext,
-  enabled,
 });
+
+const skippedNote = (n: number) => (n > 0 ? `、再放送 ${n} 件は除外` : "");
 
 export function Search() {
   const [params, setParams] = useState<SearchParams>(readHash);
@@ -46,7 +49,7 @@ export function Search() {
   const inputRef = useRef<HTMLInputElement>(null);
   // 編集中のキーワード録画
   const [ruleId, setRuleId] = useState(readRuleId);
-  const [rule, setRule] = useState<{ name: string; enabled: boolean }>();
+  const [rule, setRule] = useState<RuleSettings>();
   const [ruleMsg, setRuleMsg] = useState<string>();
   const [ruleBusy, setRuleBusy] = useState(false);
 
@@ -55,7 +58,7 @@ export function Search() {
     api.rules().then(
       (rs) => {
         const r = rs.find((x) => x.id === ruleId);
-        if (r) setRule({ name: r.name, enabled: r.enabled });
+        if (r) setRule({ name: r.name, enabled: r.enabled, skip_duplicates: r.skip_duplicates });
         else setRuleId(undefined);
       },
       (e: Error) => setError(e.message),
@@ -109,14 +112,16 @@ export function Search() {
       // 入力中（検索前）のキーワードも含める
       const p = { ...params, q: text };
       if (ruleId && rule) {
-        const r = await api.updateRule(ruleId, ruleInput(p, rule.name, rule.enabled));
-        setRule({ name: r.rule.name, enabled: r.rule.enabled });
-        setRuleMsg(`「${r.rule.name}」を更新しました（予約 ${r.result.added} 件追加・${r.result.removed} 件取消）`);
+        const r = await api.updateRule(ruleId, ruleInput(p, rule));
+        setRule({ name: r.rule.name, enabled: r.rule.enabled, skip_duplicates: r.rule.skip_duplicates });
+        setRuleMsg(
+          `「${r.rule.name}」を更新しました（予約 ${r.result.added} 件追加・${r.result.removed} 件取消${skippedNote(r.result.skipped)}）`,
+        );
       } else {
-        const r = await api.createRule(ruleInput(p, "", true));
+        const r = await api.createRule(ruleInput(p, { name: "", enabled: true, skip_duplicates: true }));
         setRuleId(r.rule.id);
-        setRule({ name: r.rule.name, enabled: r.rule.enabled });
-        setRuleMsg(`キーワード録画「${r.rule.name}」を登録しました（${r.result.added} 件を予約）`);
+        setRule({ name: r.rule.name, enabled: r.rule.enabled, skip_duplicates: r.rule.skip_duplicates });
+        setRuleMsg(`キーワード録画「${r.rule.name}」を登録しました（${r.result.added} 件を予約${skippedNote(r.result.skipped)}）`);
       }
       update({ q: text });
       setReloadKey((n) => n + 1);
@@ -192,6 +197,14 @@ export function Search() {
           <label className="small">
             <input type="checkbox" checked={rule.enabled} onChange={(e) => setRule({ ...rule, enabled: e.target.checked })} /> 有効
           </label>
+          <label className="small" title="タイトルと概要が同じ番組は、最初の放送だけ予約します。録画済みの回の再放送も予約しません">
+            <input
+              type="checkbox"
+              checked={rule.skip_duplicates}
+              onChange={(e) => setRule({ ...rule, skip_duplicates: e.target.checked })}
+            />{" "}
+            再放送の重複を避ける
+          </label>
           <button className="primary small" disabled={ruleBusy || !ruleable} onClick={saveRule}>
             この条件で更新
           </button>
@@ -208,7 +221,9 @@ export function Search() {
           >
             編集をやめる
           </a>
-          <span className="muted small">下の検索結果が、この条件で予約される番組です。</span>
+          <span className="muted small">
+            下の検索結果が、この条件で予約される番組です{rule.skip_duplicates && "（再放送の重複は除きます）"}。
+          </span>
         </div>
       )}
       {ruleMsg && (

@@ -125,7 +125,7 @@ func (s *Service) Reserve(ctx context.Context, key model.ProgramKey) (model.Rese
 		return model.Reservation{}, nil, err
 	}
 	r, err := s.DB.CreateReservation(ctx, model.Reservation{
-		ProgramKey: key, Type: ch.Type, Title: p.Title, Start: p.Start, End: p.End,
+		ProgramKey: key, Type: ch.Type, Title: p.Title, Detail: p.Detail, Start: p.Start, End: p.End,
 	})
 	if err != nil {
 		return r, nil, err

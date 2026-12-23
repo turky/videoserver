@@ -590,6 +590,7 @@ func TestKeywordRules(t *testing.T) {
 			Name    string   `json:"name"`
 			Tags    []string `json:"tags"`
 			Enabled bool     `json:"enabled"`
+			Skip    bool     `json:"skip_duplicates"`
 		} `json:"rule"`
 		Result struct {
 			Added   int `json:"added"`
@@ -607,7 +608,7 @@ func TestKeywordRules(t *testing.T) {
 		t.Fatalf("create: %d", res.StatusCode)
 	}
 	// Eテレ番組・日テレ番組（BS番組は種別が違う）。名前はキーワードから
-	if created.Result.Added != 2 || created.Rule.Name != "番組" || !created.Rule.Enabled || created.Rule.Tags == nil {
+	if created.Result.Added != 2 || created.Rule.Name != "番組" || !created.Rule.Enabled || created.Rule.Tags == nil || !created.Rule.Skip {
 		t.Errorf("created = %+v", created)
 	}
 
@@ -638,10 +639,10 @@ func TestKeywordRules(t *testing.T) {
 	// 変更: 日テレだけにする → Eテレの予約が消える
 	id := itoa(created.Rule.ID)
 	var updated ruleResp
-	if res := e.do(t, "PUT", "/api/rules/"+id, `{"name":"日テレ","keyword":"日テレ","enabled":true}`, &updated); res.StatusCode != 200 {
+	if res := e.do(t, "PUT", "/api/rules/"+id, `{"name":"日テレ","keyword":"日テレ","enabled":true,"skip_duplicates":false}`, &updated); res.StatusCode != 200 {
 		t.Fatalf("update: %d", res.StatusCode)
 	}
-	if updated.Result.Removed != 1 || updated.Result.Added != 0 || updated.Rule.Name != "日テレ" {
+	if updated.Result.Removed != 1 || updated.Result.Added != 0 || updated.Rule.Name != "日テレ" || updated.Rule.Skip {
 		t.Errorf("updated = %+v", updated)
 	}
 	if res := e.do(t, "PUT", "/api/rules/999", `{"keyword":"x"}`, nil); res.StatusCode != 404 {

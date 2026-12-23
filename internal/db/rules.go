@@ -9,7 +9,7 @@ import (
 	"videoserver/internal/model"
 )
 
-const ruleCols = `id, name, keyword, tags, genre, type, extended, enabled, created_at, updated_at`
+const ruleCols = `id, name, keyword, tags, genre, type, extended, enabled, skip_duplicates, created_at, updated_at`
 
 func scanRule(r scanner) (model.KeywordRule, error) {
 	var (
@@ -17,7 +17,7 @@ func scanRule(r scanner) (model.KeywordRule, error) {
 		tags             string
 		created, updated int64
 	)
-	err := r.Scan(&k.ID, &k.Name, &k.Keyword, &tags, &k.Genre, &k.Type, &k.Extended, &k.Enabled, &created, &updated)
+	err := r.Scan(&k.ID, &k.Name, &k.Keyword, &tags, &k.Genre, &k.Type, &k.Extended, &k.Enabled, &k.SkipDuplicates, &created, &updated)
 	k.Tags = splitTags(tags)
 	k.CreatedAt, k.UpdatedAt = time.Unix(created, 0), time.Unix(updated, 0)
 	return k, err
@@ -37,9 +37,9 @@ func splitTags(s string) []string {
 func (d *DB) CreateRule(ctx context.Context, k model.KeywordRule) (model.KeywordRule, error) {
 	now := d.now().Unix()
 	res, err := d.ExecContext(ctx, `
-		INSERT INTO keyword_rules (name, keyword, tags, genre, type, extended, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.Name, k.Keyword, strings.Join(k.Tags, ","), k.Genre, k.Type, k.Extended, k.Enabled, now, now)
+		INSERT INTO keyword_rules (name, keyword, tags, genre, type, extended, enabled, skip_duplicates, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.Name, k.Keyword, strings.Join(k.Tags, ","), k.Genre, k.Type, k.Extended, k.Enabled, k.SkipDuplicates, now, now)
 	if err != nil {
 		return k, err
 	}
@@ -50,9 +50,9 @@ func (d *DB) CreateRule(ctx context.Context, k model.KeywordRule) (model.Keyword
 // UpdateRule replaces the condition and settings of rule k.ID (sql.ErrNoRows if missing).
 func (d *DB) UpdateRule(ctx context.Context, k model.KeywordRule) (model.KeywordRule, error) {
 	res, err := d.ExecContext(ctx, `
-		UPDATE keyword_rules SET name = ?, keyword = ?, tags = ?, genre = ?, type = ?, extended = ?, enabled = ?, updated_at = ?
+		UPDATE keyword_rules SET name = ?, keyword = ?, tags = ?, genre = ?, type = ?, extended = ?, enabled = ?, skip_duplicates = ?, updated_at = ?
 		WHERE id = ?`,
-		k.Name, k.Keyword, strings.Join(k.Tags, ","), k.Genre, k.Type, k.Extended, k.Enabled, d.now().Unix(), k.ID)
+		k.Name, k.Keyword, strings.Join(k.Tags, ","), k.Genre, k.Type, k.Extended, k.Enabled, k.SkipDuplicates, d.now().Unix(), k.ID)
 	if err != nil {
 		return k, err
 	}
@@ -96,26 +96,6 @@ func (d *DB) DeleteRule(ctx context.Context, id int64) error {
 		return sql.ErrNoRows
 	}
 	return nil
-}
-
-// ReservedEvents returns every program that has a reservation in any
-// status (including done and cancelled), so that keyword rules do not
-// reserve a program again after it was recorded or cancelled by the user.
-func (d *DB) ReservedEvents(ctx context.Context, endAfter time.Time) (map[model.ProgramKey]bool, error) {
-	rows, err := d.QueryContext(ctx, `SELECT network_id, service_id, event_id FROM reservations WHERE end_at > ?`, endAfter.Unix())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[model.ProgramKey]bool{}
-	for rows.Next() {
-		var k model.ProgramKey
-		if err := rows.Scan(&k.NetworkID, &k.ServiceID, &k.EventID); err != nil {
-			return nil, err
-		}
-		out[k] = true
-	}
-	return out, rows.Err()
 }
 
 // DeleteUnstartedReservation removes a scheduled reservation that never
