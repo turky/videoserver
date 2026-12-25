@@ -22,6 +22,12 @@ type Daily struct {
 	StartupDelay time.Duration
 	// OnDone is called after every run (e.g. to sync reservation times).
 	OnDone func(ctx context.Context, res Result, err error)
+	// Channels that failed are captured again after RetryInterval
+	// (default 1 h), at most MaxRetries times (default 3). Some stations
+	// stop broadcasting at night (Eテレ until 05:30), so a 04:00 run cannot
+	// tune them.
+	RetryInterval time.Duration
+	MaxRetries    int
 
 	mu      sync.Mutex
 	running bool
@@ -86,14 +92,33 @@ func (d *Daily) Run(ctx context.Context) error {
 		delay = time.Minute
 	}
 
+	retryInterval := d.RetryInterval
+	if retryInterval == 0 {
+		retryInterval = time.Hour
+	}
+	maxRetries := d.MaxRetries
+	if maxRetries == 0 {
+		maxRetries = 3
+	}
+
+	var (
+		retry    []string // channels to capture again
+		attempts int
+	)
 	for {
 		next, _ := NextRun(time.Now(), d.DailyAt)
 		wait := time.Until(next)
-		if catchUp {
+		retrying := false
+		switch {
+		case catchUp:
 			wait = delay
 			catchUp = false
 			d.Log.Info("epg catch-up run scheduled", "in", delay)
-		} else {
+		case len(retry) > 0 && retryInterval < wait:
+			wait = retryInterval
+			retrying = true
+			d.Log.Info("epg retry scheduled", "channels", retry, "at", time.Now().Add(wait).Format("01/02 15:04"), "attempt", attempts+1)
+		default:
 			d.Log.Info("next epg run", "at", next.Format("01/02 15:04"))
 		}
 		timer := time.NewTimer(wait)
@@ -104,13 +129,26 @@ func (d *Daily) Run(ctx context.Context) error {
 		case <-timer.C:
 		case <-d.trigger:
 			timer.Stop()
+			retrying = false
 			d.Log.Info("epg run triggered")
 		}
-		d.runOnce(ctx)
+		var res Result
+		if retrying {
+			attempts++
+			res = d.runOnce(ctx, retry)
+		} else {
+			attempts = 0
+			res = d.runOnce(ctx, nil)
+		}
+		retry = nil
+		if len(res.Failed) > 0 && attempts < maxRetries {
+			retry = res.Failed
+		}
 	}
 }
 
-func (d *Daily) runOnce(ctx context.Context) {
+// runOnce captures every channel, or only the given ones when retrying.
+func (d *Daily) runOnce(ctx context.Context, only []string) Result {
 	d.mu.Lock()
 	d.running = true
 	d.mu.Unlock()
@@ -119,7 +157,15 @@ func (d *Daily) runOnce(ctx context.Context) {
 		d.running = false
 		d.mu.Unlock()
 	}()
-	res, err := d.Collector.Run(ctx)
+	var (
+		res Result
+		err error
+	)
+	if only != nil {
+		res, err = d.Collector.Retry(ctx, only)
+	} else {
+		res, err = d.Collector.Run(ctx)
+	}
 	if err != nil {
 		d.Log.Warn("epg run finished with errors", "result", res.String(), "err", err)
 	} else {
@@ -128,4 +174,5 @@ func (d *Daily) runOnce(ctx context.Context) {
 	if d.OnDone != nil && ctx.Err() == nil {
 		d.OnDone(ctx, res, err)
 	}
+	return res
 }

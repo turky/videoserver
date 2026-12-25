@@ -2,6 +2,7 @@ package epgdump
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,5 +72,27 @@ func TestRecpt1ChannelCS(t *testing.T) {
 	c := Channel{Satellite: &SatelliteInfo{TP: "CS4", Slot: 0}}
 	if got := c.Recpt1Channel(); got != "CS4" {
 		t.Errorf("got %q, want CS4", got)
+	}
+}
+
+// epgdump は " 以外をエスケープしないので、番組の文字列に \ や改行があると
+// そのままでは JSON として読めない
+func TestParseUnescaped(t *testing.T) {
+	raw := "[{\"id\":\"GR_1\",\"name\":\"局\",\"programs\":[" +
+		`{"title":"C:\example \"引用\" 終わり","detail":"一行目` + "\n\t" + `二行目 \\ ¥",` +
+		`"extdetail":[{"item_description":"出演\e","item":"a\nb"}],"start":1000,"end":2000}]}]`
+	chs, err := Parse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := chs[0].Programs[0]
+	if want := `C:\example "引用" 終わり`; p.Title != want {
+		t.Errorf("title = %q, want %q", p.Title, want)
+	}
+	if want := "一行目\n\t二行目 \\\\ ¥"; p.Detail != want {
+		t.Errorf("detail = %q, want %q", p.Detail, want)
+	}
+	if e := p.ExtDetail[0]; e.Description != `出演\e` || e.Item != `a\nb` {
+		t.Errorf("extdetail = %+v", e)
 	}
 }

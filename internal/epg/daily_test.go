@@ -2,6 +2,8 @@ package epg
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -64,5 +66,74 @@ func TestDailyCatchUpAndTrigger(t *testing.T) {
 	case <-runs:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no triggered run")
+	}
+}
+
+// 取得に失敗した局（夜間に停波する局など）は、少し後にその局だけ取り直す
+func TestDailyRetryFailed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rec := &fakeRecorder{fail: map[string]error{"16": errors.New("cannot tune")}}
+	c, d := newCollector(t, rec)
+	c.Now = nil
+	c.Cfg.EPG.RetentionHours = 24 * 365
+	d.UpsertChannels(ctx, []model.Channel{
+		{Type: config.GR, Channel: "27", NetworkID: 32736, ServiceID: 1024, Name: "NHK"},
+		{Type: config.GR, Channel: "16", NetworkID: 32737, ServiceID: 1032, Name: "E"},
+	})
+
+	runs := make(chan Result, 8)
+	n := 0
+	daily := &Daily{
+		Collector: c, DB: d, DailyAt: "04:00", Log: c.Log,
+		StartupDelay: 10 * time.Millisecond, RetryInterval: 20 * time.Millisecond, MaxRetries: 2,
+		OnDone: func(_ context.Context, r Result, _ error) {
+			runs <- r
+			// 2回目（1回目の再試行）のあとで受信できるようになる
+			if n++; n == 2 {
+				rec.mu.Lock()
+				rec.fail = nil
+				rec.mu.Unlock()
+			}
+		},
+	}
+	go daily.Run(ctx)
+
+	next := func() Result {
+		select {
+		case r := <-runs:
+			return r
+		case <-time.After(5 * time.Second):
+			t.Fatal("no run")
+		}
+		return Result{}
+	}
+	// GR 27 と BS は取れて、GR 16 だけ失敗する
+	if r := next(); r.Captures != 2 || fmt.Sprint(r.Failed) != "[16]" {
+		t.Fatalf("first run = %s %v", r, r.Failed)
+	}
+	if r := next(); r.Captures != 0 || fmt.Sprint(r.Failed) != "[16]" {
+		t.Fatalf("retry 1 = %s %v", r, r.Failed)
+	}
+	if r := next(); r.Captures != 1 || len(r.Failed) != 0 {
+		t.Fatalf("retry 2 = %s %v", r, r.Failed)
+	}
+	// 再試行では失敗した局だけを取る
+	rec.mu.Lock()
+	var chs []string
+	for _, o := range rec.opts {
+		chs = append(chs, o.Channel)
+	}
+	rec.mu.Unlock()
+	if got := fmt.Sprint(chs[len(chs)-2:]); got != "[16 16]" || len(chs) != 5 {
+		t.Errorf("captured %v", chs)
+	}
+	if job, _, _ := d.LastEpgJob(ctx); job.Status != "done" {
+		t.Errorf("last job = %+v", job)
+	}
+	select {
+	case r := <-runs:
+		t.Errorf("unexpected run %s", r)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
