@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type BroadcastType, type SystemStatus } from "./api";
+import { ChannelList } from "./ChannelList";
 import { fmtDateTime, fmtSize, usePolling } from "./util";
 
 const EPG_STATUS: Record<string, string> = { running: "実行中", done: "成功", partial: "一部失敗", failed: "失敗" };
@@ -26,15 +27,16 @@ export function Status() {
     channels.reload();
   };
 
-  // 同じ種別の中で id を1つ上（-1）/下（+1）に動かし、並び全体を保存する
-  const move = async (bt: BroadcastType, id: number, dir: -1 | 1) => {
-    const ids = (channels.data ?? []).filter((c) => c.type === bt).map((c) => c.id);
-    const i = ids.indexOf(id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    await api.setChannelOrder(ids).catch((e: Error) => setMsg(e.message));
-    channels.reload();
+  // 種別ごとの並び（id）を保存する
+  const reorder = async (ids: number[]) => {
+    try {
+      await api.setChannelOrder(ids);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+      throw e;
+    } finally {
+      await channels.reload();
+    }
   };
 
   const e = epg.data;
@@ -98,7 +100,7 @@ export function Status() {
       {msg && <p className="muted">{msg}</p>}
 
       <h2>チャンネル</h2>
-      <p className="muted small">チェックを外した局は番組表に表示されず、番組表の取得からも外れます。↑↓ で番組表での並び順を変えられます。</p>
+      <p className="muted small">チェックを外した局は番組表に表示されず、番組表の取得からも外れます。行をドラッグするか ↑↓ で、番組表での並び順を変えられます。</p>
       {channels.error && <p className="error">{channels.error}</p>}
       {(["GR", "BS", "CS"] as BroadcastType[]).map((bt) => {
         const list = channels.data?.filter((c) => c.type === bt) ?? [];
@@ -106,22 +108,7 @@ export function Status() {
         return (
           <div key={bt} className="channels">
             <h3>{bt}</h3>
-            {list.map((c, i) => (
-              <div key={c.id} className="ch">
-                <span className="order">
-                  <button className="tiny" disabled={i === 0} onClick={() => move(bt, c.id, -1)} aria-label="上へ">
-                    ↑
-                  </button>
-                  <button className="tiny" disabled={i === list.length - 1} onClick={() => move(bt, c.id, 1)} aria-label="下へ">
-                    ↓
-                  </button>
-                </span>
-                <label>
-                  <input type="checkbox" checked={c.enabled} onChange={(ev) => toggle(c.id, ev.target.checked)} />
-                  {c.name} <span className="muted small">{c.channel}・{c.service_id}</span>
-                </label>
-              </div>
-            ))}
+            <ChannelList list={list} onReorder={reorder} onToggle={toggle} />
           </div>
         );
       })}

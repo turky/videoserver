@@ -493,15 +493,43 @@ dl.kv dd {
   margin: 0;
 }
 .channels {
+  max-width: 28rem;
+}
+.channel-list {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
-  max-width: 28rem;
+  gap: 0.1rem;
 }
 .ch {
   display: flex;
   gap: 0.5rem;
   align-items: baseline;
+  padding: 0.1rem 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: grab;
+  user-select: none;
+}
+.ch:hover {
+  background: var(--panel);
+}
+.ch input,
+.ch button {
+  cursor: pointer;
+}
+.ch .grip {
+  color: var(--muted);
+  touch-action: none; /* タッチではつまみでドラッグする */
+  padding: 0 0.15rem;
+}
+.channel-list.dragging,
+.channel-list.dragging .ch {
+  cursor: grabbing;
+}
+.ch.drag {
+  background: var(--panel);
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
 }
 .ch label {
   display: inline-flex;
