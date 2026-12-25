@@ -287,13 +287,21 @@ func RuleCondition(k model.KeywordRule) Condition {
 	return Condition{Query: Parse(k.Keyword), Tags: k.Tags, Genre: k.Genre, Extended: k.Extended}
 }
 
-// Episode identifies one episode for skipping rebroadcasts: the folded
-// title without tag symbols, rebroadcast marks and spaces, and the folded
-// description without spaces.
+// Episode identifies one episode for skipping rebroadcasts. Text is
+// folded (Fold) and tag symbols and rebroadcast marks are removed.
 type Episode struct {
-	Title  string
-	Detail string
+	Title  string // whole title without spaces
+	Series string // title up to the first space (the program name)
+	Rest   string // the rest of the title without spaces (subtitle, episode)
+	Detail string // description without spaces
+	// Duration of the airing (0 = unknown). Set by ProgramAiring /
+	// ReservationAiring; a digest ("mini") of an episode is not the episode.
+	Duration time.Duration
 }
+
+// minLooseDetail is the description length (runes) needed to match
+// episodes whose titles are written differently (Episode.Same).
+const minLooseDetail = 20
 
 // EpisodeOf returns the episode key of a program title and description.
 func EpisodeOf(title, detail string) Episode {
@@ -301,7 +309,11 @@ func EpisodeOf(title, detail string) Episode {
 	for _, m := range []string{"(再放送)", "<再放送>", "【再放送】", "(再)", "<再>", "〈再〉", "《再》"} {
 		t = strings.ReplaceAll(t, m, "")
 	}
-	return Episode{Title: noSpace(t), Detail: noSpace(Fold(detail))}
+	e := Episode{Title: noSpace(t), Detail: noSpace(Fold(detail))}
+	if f := strings.Fields(t); len(f) > 0 {
+		e.Series, e.Rest = f[0], strings.Join(f[1:], "")
+	}
+	return e
 }
 
 func noSpace(s string) string {
@@ -313,11 +325,55 @@ func noSpace(s string) string {
 	}, s)
 }
 
-// Same reports whether two airings are the same episode: the titles are
-// equal and so are the descriptions, unless one of them has none. (Series
-// such as the news keep the same title every day but change the description.)
+// Same reports whether two airings are the same episode:
+//
+//   - the titles are equal and so are the descriptions, unless one of them
+//     has none (series such as the news keep the same title every day but
+//     change the description); or
+//   - the titles are written slightly differently ("番組名　選フランス…" for a
+//     rebroadcast of "番組名　フランス…"): the program name is the same, one
+//     subtitle is the other with words added in front (or, without digits,
+//     after), both have the same description of at least minLooseDetail
+//     characters, and the airings are about as long (a short digest such as
+//     "番組名 mini" is not the episode). Series that describe every episode
+//     with the same text still differ by subtitle, so they are not mixed up.
 func (e Episode) Same(o Episode) bool {
-	return e.Title != "" && e.Title == o.Title && (e.Detail == "" || o.Detail == "" || e.Detail == o.Detail)
+	if e.Title == "" {
+		return false
+	}
+	if e.Title == o.Title {
+		return e.Detail == "" || o.Detail == "" || e.Detail == o.Detail
+	}
+	return e.Series == o.Series && e.Detail == o.Detail && utf8.RuneCountInString(e.Detail) >= minLooseDetail &&
+		similarLength(e.Duration, o.Duration) && subtitleVariant(e.Rest, o.Rest)
+}
+
+// similarLength reports whether the shorter airing is at least 80% of the
+// longer one (true when either length is unknown).
+func similarLength(a, b time.Duration) bool {
+	if a <= 0 || b <= 0 {
+		return true
+	}
+	return min(a, b)*5 >= max(a, b)*4
+}
+
+// subtitleVariant reports whether one subtitle is the other with words
+// added in front ("選フランス" / "フランス"), or added after without digits
+// (so "#11" is not a variant of "#1").
+func subtitleVariant(a, b string) bool {
+	if utf8.RuneCountInString(a) < utf8.RuneCountInString(b) {
+		a, b = b, a
+	}
+	if utf8.RuneCountInString(b) < 6 { // 「スペシャル」のような短い語だけでは決めない
+		return false
+	}
+	if strings.HasSuffix(a, b) {
+		return true
+	}
+	if extra, ok := strings.CutPrefix(a, b); ok {
+		return !strings.ContainsFunc(extra, unicode.IsDigit)
+	}
+	return false
 }
 
 // Airing is one broadcast of an episode, for the rebroadcast check.
@@ -332,15 +388,19 @@ type Airing struct {
 
 // ProgramAiring is the airing of a program.
 func ProgramAiring(p model.Program) Airing {
-	return Airing{Episode: EpisodeOf(p.Title, p.Detail), Key: p.ProgramKey, Start: p.Start}
+	e := EpisodeOf(p.Title, p.Detail)
+	e.Duration = p.End.Sub(p.Start)
+	return Airing{Episode: e, Key: p.ProgramKey, Start: p.Start}
 }
 
 // ReservationAiring is the airing a reservation records.
 func ReservationAiring(r model.Reservation) Airing {
-	return Airing{Episode: EpisodeOf(r.Title, r.Detail), Key: r.ProgramKey, Start: r.Start, Status: r.Status}
+	e := EpisodeOf(r.Title, r.Detail)
+	e.Duration = r.End.Sub(r.Start)
+	return Airing{Episode: e, Key: r.ProgramKey, Start: r.Start, Status: r.Status}
 }
 
-// Airings indexes airings by title.
+// Airings indexes airings by program name (Episode.Series).
 type Airings map[string][]Airing
 
 // Add records an airing.
@@ -348,7 +408,7 @@ func (as *Airings) Add(a Airing) {
 	if *as == nil {
 		*as = Airings{}
 	}
-	(*as)[a.Episode.Title] = append((*as)[a.Episode.Title], a)
+	(*as)[a.Episode.Series] = append((*as)[a.Episode.Series], a)
 }
 
 // Earlier returns the earliest other airing of the same episode that
@@ -356,7 +416,7 @@ func (as *Airings) Add(a Airing) {
 func (as Airings) Earlier(a Airing) (Airing, bool) {
 	var best Airing
 	found := false
-	for _, o := range as[a.Episode.Title] {
+	for _, o := range as[a.Episode.Series] {
 		if o.Key != a.Key && !o.Start.After(a.Start) && o.Episode.Same(a.Episode) && (!found || o.Start.Before(best.Start)) {
 			best, found = o, true
 		}
